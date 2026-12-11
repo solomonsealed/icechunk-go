@@ -1015,9 +1015,10 @@ func (s *Session) checkRebase(ctx context.Context, base, tip SnapshotID) error {
 	// by the logs of expired ancestors folded into it (spec 2.1:
 	// pruned_ancestor_tx_logs is part of a snapshot's history).
 	var between []SnapshotID
-	for id := tip; id != base; {
+	for id, steps := tip, 0; id != base; steps++ {
 		i, ok := doc.snapshotIndex(id)
-		if !ok || doc.snapshots[i].parent == nil {
+		// More steps than snapshots means the parents form a cycle.
+		if !ok || doc.snapshots[i].parent == nil || steps >= len(doc.snapshots) {
 			return conflict("the session's base snapshot is not an ancestor of the branch tip")
 		}
 		between = append(between, id)

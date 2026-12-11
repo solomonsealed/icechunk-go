@@ -217,9 +217,14 @@ func parseDocUpdate(up *fbs.Update) (docUpdate, error) {
 	case fbs.UpdateTypeRepoStatusChangedUpdate:
 		var x fbs.RepoStatusChangedUpdate
 		x.Init(t.Bytes, t.Pos)
-		if st := x.Status(nil); st != nil {
-			du.status = parseDocStatus(st)
+		st := x.Status(nil)
+		if st == nil {
+			// The schema does not require the status, so a malformed file can
+			// omit it. As upstream (since 2.4.0), such an entry is an error:
+			// rewriting it would invent a status.
+			return du, fmt.Errorf("%w: ops log status change without a status", ErrFormat)
 		}
+		du.status = parseDocStatus(st)
 	case fbs.UpdateTypeTagCreatedUpdate:
 		var x fbs.TagCreatedUpdate
 		x.Init(t.Bytes, t.Pos)
