@@ -104,16 +104,24 @@ func TestStatusChangeWithoutStatus(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	buf = slices.Clone(buf)
-	// Clear the status field in the vtable of the newest entry's payload.
+	// Give the newest entry's payload a vtable without fields, so that it
+	// has no status. The vtable is a new one at the end of the buffer: the
+	// payload's own may be shared with other tables of the same layout
+	// (a ref to the snapshot at index 0 is one).
 	var up fbs.Update
 	var payload flatbuffers.Table
 	root := fbs.GetRootAsRepo(buf, 0)
 	if !root.LatestUpdates(&up, 0) || up.UpdateTypeType() != fbs.UpdateTypeRepoStatusChangedUpdate || !up.UpdateType(&payload) {
 		t.Fatal("the newest ops log entry is not the status change")
 	}
-	vtable := int(payload.Pos) - int(int32(binary.LittleEndian.Uint32(buf[payload.Pos:])))
-	binary.LittleEndian.PutUint16(buf[vtable+4:], 0)
+	buf = slices.Clone(buf)
+	for len(buf)%4 != 0 {
+		buf = append(buf, 0)
+	}
+	vtable := len(buf)
+	buf = binary.LittleEndian.AppendUint16(buf, 4) // the vtable's size: no field slots
+	buf = binary.LittleEndian.AppendUint16(buf, 8) // the table's size
+	binary.LittleEndian.PutUint32(buf[payload.Pos:], uint32(int32(payload.Pos)-int32(vtable)))
 	malformed, err := format.Encode(format.FileTypeRepoInfo, h.SpecVersion, buf)
 	if err != nil {
 		t.Fatal(err)
