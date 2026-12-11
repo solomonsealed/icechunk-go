@@ -12,14 +12,17 @@ compressed bytes), and must match.
     python testdata/writer/scenario.py record [name ...]   # write testdata/writer/expected/
     python testdata/writer/scenario.py serve                # JSON lines, for live Go tests
 
-A scenario with a "config" or a "status" starts from a repository
-icechunk-python creates with that config and gives that status; `record` keeps
-a copy of it, empty, in testdata/writer/initial/<name> for the Go test (the Go
-writer cannot set repository config or status).
+A scenario with a "config", a "status" or "disabled_flags" starts from a
+repository icechunk-python creates with that config, runs the scenario's
+"setup" steps on, and then gives those disabled feature flags and that status;
+`record` keeps a copy of it in testdata/writer/initial/<name> for the Go test
+(the Go writer cannot set repository config, status or feature flags). A
+scenario that is "like" another runs that one's setup and steps, so the same
+steps can run under different flags.
 
 `serve` reads one command per line and answers one JSON object per line:
 
-    {"cmd": "create", "repo": DIR, "config": {...}, "status": {...}}
+    {"cmd": "create", "repo": DIR, "config": {...}, "status": {...}, "setup": [...], "disabled_flags": [...]}
                                                     create a spec v2 repository
     {"cmd": "step", "repo": DIR, "step": {...}}     apply one step: {"outcome": ...}
     {"cmd": "canonical", "repo": DIR}               {"canonical": ...} as read by Python
@@ -27,7 +30,8 @@ writer cannot set repository config or status).
 so the Go test can interleave Python and Go writers on one repository.
 
 Step outcomes are "ok" or "error:<category>" with categories conflict,
-session, exists, not_found, invalid, read_only and other. Data written by
+session, flag:<name> (refused by that feature flag), exists, not_found,
+invalid, read_only and other. Data written by
 "write" steps is generated from (seed, flat index) by formulas the Go test
 reproduces.
 """
@@ -35,6 +39,7 @@ reproduces.
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import sys
 import tempfile
@@ -90,6 +95,10 @@ CATEGORIES = {
 
 
 def category(e: BaseException) -> str:
+    # Feature flag refusals are SessionStateErrors, like several others; the
+    # message names the flag.
+    if m := re.search(r"is disabled by a feature flag \((\w+)\)", str(e)):
+        return f"flag:{m.group(1)}"
     return CATEGORIES.get(type(e).__name__, "other")
 
 
@@ -167,12 +176,26 @@ def make_config(c: dict | None):
     return cfg
 
 
-def create_repo(path: str, config: dict | None, status: dict | None = None) -> None:
-    """A status is {availability, reason}, with a RepoAvailability name."""
-    repo = ic.Repository.create(ic.local_filesystem_storage(path), config=make_config(config), spec_version=2)
-    if status:
+def create_repo(path: str, scenario: dict) -> None:
+    """A scenario's repository before its steps: created with its config, then
+    its setup steps, its disabled feature flags, and last its status
+    ({availability, reason}, with a RepoAvailability name), since a repository
+    that is not online refuses the rest."""
+    repo = ic.Repository.create(ic.local_filesystem_storage(path), config=make_config(scenario.get("config")), spec_version=2)
+    if scenario.get("setup"):
+        runner = Runner(path)
+        for step in scenario["setup"]:
+            runner._apply(step)
+    for flag in scenario.get("disabled_flags") or []:
+        repo.set_feature_flag(flag, False)
+    if status := scenario.get("status"):
         availability = getattr(ic.RepoAvailability, status["availability"])
         repo.set_status(ic.RepoStatus(availability, limited_availability_reason=status.get("reason")))
+
+
+def has_initial(scenario: dict) -> bool:
+    """Whether the Go writer needs a copy of the repository create_repo makes."""
+    return any(scenario.get(k) for k in ("config", "status", "setup", "disabled_flags"))
 
 
 def raw_bytes(seed: int, size: int) -> bytes:
@@ -346,6 +369,10 @@ def canonical(path: str) -> dict:
         # info files (the Go reader reads only the latest file's updates).
         "ops_log": [],
         "status": str(repo.get_status().availability).rsplit(".", 1)[-1].replace("_", "-"),
+        "feature_flags": {
+            "enabled": sorted(f.id for f in repo.feature_flags() if f.setting is True),
+            "disabled": sorted(f.id for f in repo.feature_flags() if f.setting is False),
+        },
         "config": oracle.describe_config(ic.Repository.fetch_config(storage)),
         "snapshots": {},
         "diffs": {},
@@ -468,7 +495,13 @@ def describe_snapshot(repo, sid: str) -> dict:
 
 
 def load_scenarios() -> dict:
-    return json.loads(SCENARIOS.read_text())
+    scenarios = json.loads(SCENARIOS.read_text())
+    for sc in scenarios.values():
+        if "like" in sc:
+            other = scenarios[sc["like"]]
+            sc.setdefault("setup", other.get("setup"))
+            sc.setdefault("steps", other["steps"])
+    return scenarios
 
 
 def record(names: list[str]) -> None:
@@ -477,10 +510,9 @@ def record(names: list[str]) -> None:
     for name in names or sorted(scenarios):
         with tempfile.TemporaryDirectory() as tmp:
             path = str(Path(tmp) / "repo")
-            config, status = scenarios[name].get("config"), scenarios[name].get("status")
-            create_repo(path, config, status)
-            if config or status:
-                shutil.rmtree(INITIAL / name, ignore_errors=True)
+            create_repo(path, scenarios[name])
+            shutil.rmtree(INITIAL / name, ignore_errors=True)
+            if has_initial(scenarios[name]):
                 shutil.copytree(path, INITIAL / name)
             runner = Runner(path)
             outcomes = [runner.apply(step) for step in scenarios[name]["steps"]]
@@ -503,7 +535,7 @@ def serve() -> None:
             repo = cmd.get("repo")
             if cmd["cmd"] == "create":
                 shutil.rmtree(repo, ignore_errors=True)
-                create_repo(repo, cmd.get("config"), cmd.get("status"))
+                create_repo(repo, cmd)
                 runners.pop(repo, None)
                 reply = {}
             elif cmd["cmd"] == "step":

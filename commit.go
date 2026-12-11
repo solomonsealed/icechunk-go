@@ -30,7 +30,14 @@ var (
 	ErrRepositoryNotOnline = errors.New("icechunk: repository is not online")
 	// ErrTooManyRetries means the repo info file kept changing under us.
 	ErrTooManyRetries = errors.New("icechunk: gave up updating the repository after repeated concurrent updates")
-	// ErrFeatureDisabled means a repository feature flag forbids an operation.
+	// ErrFeatureDisabled is wrapped by *FeatureDisabledError: the repository
+	// has switched an operation off with a feature flag. As upstream (since
+	// icechunk 2.4.0 for most flags), a disabled flag refuses
+	// writable sessions (commit), commits by what they change
+	// (create_new_nodes, delete_nodes, update_chunks, update_array_metadata,
+	// update_group_metadata), rebases (rebase), and branch and tag operations
+	// (create_branch, delete_branch, reset_branch, create_tag, delete_tag).
+	// Flags are set with icechunk-python (Repository.set_feature_flag).
 	ErrFeatureDisabled = errors.New("icechunk: feature disabled for this repository")
 	// ErrClockSkew means the local clock disagrees with the object store's
 	// by more than maxClockSkew; writing would record misleading timestamps.
@@ -65,11 +72,7 @@ func (e *ConflictError) Is(target error) bool { return target == ErrConflict }
 // InitialSnapshotID is the well-known id of every repository's first snapshot.
 var InitialSnapshotID = SnapshotID{0x0b, 0x1c, 0xc8, 0xd6, 0x78, 0x75, 0x80, 0xf0, 0xe3, 0x3a, 0x65, 0x34}
 
-const (
-	featureCreateTag  = 4
-	featureDeleteTag  = 5
-	defaultMaxRebases = 100
-)
+const defaultMaxRebases = 100
 
 // Upstream's defaults for retrying repo info updates (RepoUpdateRetryConfig),
 // which apply to the fields the repository's config leaves unset.
@@ -375,8 +378,9 @@ func Create(ctx context.Context, st storage.Storage, opts *Options) (*Repository
 
 // WritableSession starts a session on the current tip of branch. Its
 // changes become visible to others only when committed. As upstream, a
-// repository that is not online refuses the session, whatever the branch,
-// so that nothing gets written to it.
+// repository that is not online, or whose commit feature flag is disabled,
+// refuses the session, whatever the branch, so that nothing gets written to
+// it.
 func (r *Repository) WritableSession(ctx context.Context, branch string) (*Session, error) {
 	if _, err := r.writer(); err != nil {
 		return nil, err
@@ -388,6 +392,9 @@ func (r *Repository) WritableSession(ctx context.Context, branch string) (*Sessi
 	}
 	if st := info.Status; st.Availability != "online" {
 		return nil, notOnlineError(st.Availability, st.Reason)
+	}
+	if err := info.featureFlags().require(requiredFlag{featureCommit, "create writable session"}); err != nil {
+		return nil, err
 	}
 	id, ok := info.Branches[branch]
 	if !ok {
@@ -431,6 +438,9 @@ type commitPlan struct {
 
 // Commit writes the session's changes as a new snapshot and moves the
 // branch to it. Afterwards the session is a read-only view of that snapshot.
+// As upstream, the repository's feature flags are checked for what the
+// commit changes before anything is uploaded, and again when the repo info
+// file is updated (see ErrFeatureDisabled).
 func (s *Session) Commit(ctx context.Context, message string, opts *CommitOptions) (SnapshotID, error) {
 	w, err := s.writable()
 	if err != nil {
@@ -453,6 +463,21 @@ func (s *Session) Commit(ctx context.Context, message string, opts *CommitOption
 	}
 	base, baseID := s.snap, s.id
 	for rebases := 0; ; rebases++ {
+		// As upstream, a disabled flag fails the commit before it uploads
+		// anything, whatever the repository's status; the repo info update
+		// below checks the flags again.
+		flags, err := s.cs.commitFlags(base)
+		if err != nil {
+			return SnapshotID{}, err
+		}
+		s.repo.Refresh()
+		info, err := s.repo.RepoInfo(ctx)
+		if err != nil {
+			return SnapshotID{}, err
+		}
+		if err := info.featureFlags().require(flags...); err != nil {
+			return SnapshotID{}, err
+		}
 		md := opts.Metadata
 		if opts.Rebase {
 			// Like upstream, rebasing commits record how many rebases they took.
@@ -481,6 +506,9 @@ func (s *Session) Commit(ctx context.Context, message string, opts *CommitOption
 			return SnapshotID{}, fmt.Errorf("icechunk: writing snapshot: %w", err)
 		}
 		err = s.repo.updateRepo(ctx, func(doc *repoDoc, backup string, now time.Time) error {
+			if err := doc.featureFlags().require(flags...); err != nil {
+				return err
+			}
 			tip, ok := doc.branches[s.branch]
 			if !ok {
 				return fmt.Errorf("%w: branch %s was deleted", ErrRefNotFound, s.branch)
@@ -966,7 +994,8 @@ func boundingBox(entries []chunkEntry) []ChunkRange {
 }
 
 // checkRebase verifies that the commits between base and the new tip did
-// not touch what this session changed, using their transaction logs.
+// not touch what this session changed, using their transaction logs. As
+// upstream, it refuses to when the rebase feature flag is disabled.
 func (s *Session) checkRebase(ctx context.Context, base, tip SnapshotID) error {
 	raw, err := s.repo.storage.Get(s.repo.req(ctx), repoInfoPath, nil)
 	if err != nil {
@@ -974,6 +1003,9 @@ func (s *Session) checkRebase(ctx context.Context, base, tip SnapshotID) error {
 	}
 	doc, err := parseRepoDoc(raw)
 	if err != nil {
+		return err
+	}
+	if err := doc.featureFlags().require(requiredFlag{featureRebase, "rebase session"}); err != nil {
 		return err
 	}
 	conflict := func(reason string) error {
@@ -1064,6 +1096,9 @@ func (r *Repository) CreateBranch(ctx context.Context, name string, id SnapshotI
 		return err
 	}
 	return r.refUpdate(ctx, func(doc *repoDoc) (docUpdate, error) {
+		if err := doc.featureFlags().require(requiredFlag{featureCreateBranch, "branch creation"}); err != nil {
+			return docUpdate{}, err
+		}
 		if _, exists := doc.branches[name]; exists {
 			return docUpdate{}, fmt.Errorf("%w: branch %s", ErrAlreadyExists, name)
 		}
@@ -1078,6 +1113,9 @@ func (r *Repository) CreateBranch(ctx context.Context, name string, id SnapshotI
 // ResetBranch points an existing branch at snapshot id.
 func (r *Repository) ResetBranch(ctx context.Context, name string, id SnapshotID) error {
 	return r.refUpdate(ctx, func(doc *repoDoc) (docUpdate, error) {
+		if err := doc.featureFlags().require(requiredFlag{featureResetBranch, "branch reset"}); err != nil {
+			return docUpdate{}, err
+		}
 		prev, exists := doc.branches[name]
 		if !exists {
 			return docUpdate{}, fmt.Errorf("%w: branch %s", ErrRefNotFound, name)
@@ -1096,6 +1134,9 @@ func (r *Repository) DeleteBranch(ctx context.Context, name string) error {
 		return ErrCannotDeleteMain
 	}
 	return r.refUpdate(ctx, func(doc *repoDoc) (docUpdate, error) {
+		if err := doc.featureFlags().require(requiredFlag{featureDeleteBranch, "branch delete"}); err != nil {
+			return docUpdate{}, err
+		}
 		prev, exists := doc.branches[name]
 		if !exists {
 			return docUpdate{}, fmt.Errorf("%w: branch %s", ErrRefNotFound, name)
@@ -1112,8 +1153,8 @@ func (r *Repository) CreateTag(ctx context.Context, name string, id SnapshotID) 
 		return err
 	}
 	return r.refUpdate(ctx, func(doc *repoDoc) (docUpdate, error) {
-		if !doc.featureFlagEnabled(featureCreateTag) {
-			return docUpdate{}, fmt.Errorf("%w: create_tag", ErrFeatureDisabled)
+		if err := doc.featureFlags().require(requiredFlag{featureCreateTag, "tag creation"}); err != nil {
+			return docUpdate{}, err
 		}
 		if _, exists := doc.tags[name]; exists {
 			return docUpdate{}, fmt.Errorf("%w: tag %s", ErrAlreadyExists, name)
@@ -1132,8 +1173,8 @@ func (r *Repository) CreateTag(ctx context.Context, name string, id SnapshotID) 
 // DeleteTag deletes a tag; its name can never be used again.
 func (r *Repository) DeleteTag(ctx context.Context, name string) error {
 	return r.refUpdate(ctx, func(doc *repoDoc) (docUpdate, error) {
-		if !doc.featureFlagEnabled(featureDeleteTag) {
-			return docUpdate{}, fmt.Errorf("%w: delete_tag", ErrFeatureDisabled)
+		if err := doc.featureFlags().require(requiredFlag{featureDeleteTag, "tag delete"}); err != nil {
+			return docUpdate{}, err
 		}
 		prev, exists := doc.tags[name]
 		if !exists {

@@ -599,9 +599,3 @@ func (d *repoDoc) encode() ([]byte, error) {
 	b.FinishWithFileIdentifier(fbs.RepoEnd(b), []byte("Ichk"))
 	return format.Encode(format.FileTypeRepoInfo, d.specVersion, b.FinishedBytes())
 }
-
-// featureFlagEnabled resolves a flag from the explicit overrides and the
-// flag's default (all currently defined flags default to enabled).
-func (d *repoDoc) featureFlagEnabled(id uint16) bool {
-	return !slices.Contains(d.disabledFlags, id)
-}

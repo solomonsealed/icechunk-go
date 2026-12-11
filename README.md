@@ -80,8 +80,21 @@ spec v1) stays with the official library; see
   when the local clock is more than 10 minutes off the object store's, as
   upstream does, since future timestamps would block other writers.
 - Branches and tags: create, reset and delete, honouring the repository's
-  status and the `create_tag` / `delete_tag` feature flags. The ops log and
-  everything else in the repo info file are carried over byte-for-byte.
+  status and feature flags. The ops log and everything else in the repo info
+  file are carried over byte-for-byte.
+- Feature flags, as in icechunk 2.4: an operation the repository has
+  switched off is refused as upstream refuses it, with a
+  `*FeatureDisabledError` naming the flag (`errors.Is(err,
+  ErrFeatureDisabled)`). `commit` refuses writable sessions and the commits
+  of sessions opened earlier. `create_new_nodes`, `delete_nodes`,
+  `update_chunks`, `update_array_metadata` and `update_group_metadata`
+  refuse the commits that hold such changes, before anything is uploaded
+  and again when the repo info file is updated. Chunks of an array the
+  commit creates need only `create_new_nodes`, and resizing an array to
+  fewer chunks needs `update_chunks` too. `rebase` refuses the commits that
+  have to rebase, and `create_branch`, `reset_branch`, `delete_branch`,
+  `create_tag` and `delete_tag` their operations. Flags are set with
+  icechunk-python (`Repository.set_feature_flag`).
 - Manifests follow the repository's `manifest.splitting` config as upstream
   writes them: one manifest per split holding chunks, with the bounding box
   of its chunks as extents, and a commit rewrites only the splits it
@@ -202,9 +215,9 @@ icechunk-go tag    ./repo v1 main
 
 - The writer handles spec v2 only (upgrade v1 repositories with
   icechunk-python). It does not compress virtual chunk locations, amend
-  commits, move nodes, change configuration, or run garbage collection and
-  expiration. Virtual references are not checked against the
-  repository's configured virtual chunk containers.
+  commits, move nodes, change configuration, status or feature flags, or
+  run garbage collection and expiration. Virtual references are not checked
+  against the repository's configured virtual chunk containers.
 - Reads do not consult those containers either:
   `Options.VirtualChunkContainers` alone decides what is read. A prefix there
   also serves locations upstream refuses, such as those under a parent of a
@@ -288,7 +301,9 @@ open an issue, which is worth doing for anything long-lived.
   lists scenarios (arrays of every writable type and codec, partial and
   fill-value writes, zarr.json rewrites, deletions, virtual refs, refs and
   their refusals, concurrent sessions with and without rebase, a
-  non-default repository config, a read-only repository, tricky node names,
+  non-default repository config, a read-only repository, repositories
+  with each feature flag disabled (set by icechunk-python in the scenario's
+  starting repository, `testdata/writer/initial`), tricky node names,
   single-change commits for the HTTP write endpoints, and `zarr.json`
   documents older zarr-python releases stored: the repairs zarr-python 3.4.1
   stores before writing, the chunk grids upstream refuses and the chunk key
