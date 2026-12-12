@@ -1,6 +1,6 @@
 {
  "_meta": {
-  "icechunk": "2.3.1",
+  "icechunk": "2.4.1",
   "numpy": "2.5.4",
   "zarr": "3.4.1"
  },
@@ -249,6 +249,10 @@
      "/"
     ]
    }
+  },
+  "feature_flags": {
+   "disabled": [],
+   "enabled": []
   },
   "ops_log": [
    [

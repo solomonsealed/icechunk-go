@@ -1,0 +1,283 @@
+{
+ "_meta": {
+  "icechunk": "2.4.1",
+  "numpy": "2.5.4",
+  "zarr": "3.4.1"
+ },
+ "canonical": {
+  "ancestry": {
+   "branch:dev": [
+    "Repository initialized"
+   ],
+   "branch:main": [
+    "c1",
+    "Repository initialized"
+   ],
+   "tag:t2": [
+    "c1",
+    "Repository initialized"
+   ]
+  },
+  "branches": {
+   "dev": "Repository initialized",
+   "main": "c1"
+  },
+  "commits": {
+   "Repository initialized": {
+    "metadata": {
+     "__icechunk": {
+      "is_root": true
+     }
+    },
+    "parent": null
+   },
+   "c1": {
+    "metadata": {},
+    "parent": "Repository initialized"
+   }
+  },
+  "config": null,
+  "deleted_tags": [
+   "v1"
+  ],
+  "diffs": {
+   "c1": {
+    "deleted_arrays": [],
+    "deleted_groups": [],
+    "new_arrays": [
+     "/x"
+    ],
+    "new_groups": [
+     "/"
+    ],
+    "updated_arrays": [],
+    "updated_chunks": {
+     "/x": [
+      [
+       0
+      ],
+      [
+       1
+      ]
+     ]
+    },
+    "updated_groups": []
+   }
+  },
+  "feature_flags": {
+   "disabled": [
+    1
+   ],
+   "enabled": []
+  },
+  "ops_log": [
+   [
+    "TagDeleted",
+    "v1",
+    null,
+    "c1"
+   ],
+   [
+    "TagCreated",
+    "t2",
+    null,
+    null
+   ],
+   [
+    "BranchDeleted",
+    "b2",
+    null,
+    "c1"
+   ],
+   [
+    "BranchReset",
+    "dev",
+    null,
+    "c1"
+   ],
+   [
+    "BranchCreated",
+    "b2",
+    null,
+    null
+   ],
+   [
+    "FeatureFlagChanged",
+    null,
+    null,
+    null
+   ],
+   [
+    "TagCreated",
+    "v1",
+    null,
+    null
+   ],
+   [
+    "BranchCreated",
+    "dev",
+    null,
+    null
+   ],
+   [
+    "NewCommit",
+    "main",
+    "c1",
+    null
+   ],
+   [
+    "RepoInitialized",
+    null,
+    null,
+    null
+   ]
+  ],
+  "snapshots": {
+   "Repository initialized": {
+    "keys": [],
+    "nodes": {}
+   },
+   "c1": {
+    "keys": [
+     "x/c/0",
+     "x/c/1",
+     "x/zarr.json",
+     "zarr.json"
+    ],
+    "nodes": {
+     "/": {
+      "type": "group",
+      "zarr_json": {
+       "node_type": "group",
+       "zarr_format": 3
+      }
+     },
+     "/x": {
+      "chunks": {
+       "0": "inline:ecaec67f921770e3",
+       "1": "inline:02143a7ae8357c4d"
+      },
+      "manifest_extents": [
+       [
+        [
+         0,
+         2
+        ]
+       ]
+      ],
+      "manifests_kept": 0,
+      "type": "array",
+      "values": "8e2b683ad2af21b7",
+      "zarr_json": {
+       "chunk_grid": {
+        "configuration": {
+         "chunk_shape": [
+          2
+         ]
+        },
+        "name": "regular"
+       },
+       "chunk_key_encoding": {
+        "configuration": {
+         "separator": "/"
+        },
+        "name": "default"
+       },
+       "codecs": [
+        {
+         "configuration": {
+          "endian": "little"
+         },
+         "name": "bytes"
+        }
+       ],
+       "data_type": "int32",
+       "fill_value": 0,
+       "node_type": "array",
+       "shape": [
+        8
+       ],
+       "zarr_format": 3
+      }
+     }
+    }
+   }
+  },
+  "status": "online",
+  "tags": {
+   "t2": "c1"
+  },
+  "updates": [
+   [
+    "TagDeleted",
+    "v1",
+    null,
+    "c1"
+   ],
+   [
+    "TagCreated",
+    "t2",
+    null,
+    null
+   ],
+   [
+    "BranchDeleted",
+    "b2",
+    null,
+    "c1"
+   ],
+   [
+    "BranchReset",
+    "dev",
+    null,
+    "c1"
+   ],
+   [
+    "BranchCreated",
+    "b2",
+    null,
+    null
+   ],
+   [
+    "FeatureFlagChanged",
+    null,
+    null,
+    null
+   ],
+   [
+    "TagCreated",
+    "v1",
+    null,
+    null
+   ],
+   [
+    "BranchCreated",
+    "dev",
+    null,
+    null
+   ],
+   [
+    "NewCommit",
+    "main",
+    "c1",
+    null
+   ],
+   [
+    "RepoInitialized",
+    null,
+    null,
+    null
+   ]
+  ]
+ },
+ "outcomes": [
+  "error:flag:commit",
+  "error:flag:commit",
+  "error:flag:commit",
+  "ok",
+  "ok",
+  "ok",
+  "ok",
+  "ok"
+ ]
+}

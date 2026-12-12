@@ -58,13 +58,27 @@ type scenario struct {
 	// itself, so they can also run through the HTTP write endpoints.
 	HTTP bool `json:"http"`
 	// Config, when set, is the repository config icechunk-python creates
-	// the repository with (the Go writer cannot set config); the empty
+	// the repository with (the Go writer cannot set config); the
 	// repository is kept in testdata/writer/initial/<name>.
 	Config map[string]any `json:"config"`
 	// Status, when set, is the repository status icechunk-python gives the
 	// repository (the Go writer cannot set status), kept the same way.
-	Status map[string]any    `json:"status"`
-	Steps  []json.RawMessage `json:"steps"`
+	Status map[string]any `json:"status"`
+	// DisabledFlags, when set, are the feature flags icechunk-python
+	// disables (the Go writer cannot set flags), after running the Setup
+	// steps; the repository is kept the same way.
+	DisabledFlags []string          `json:"disabled_flags"`
+	Setup         []json.RawMessage `json:"setup"`
+	// Like names a scenario whose Setup and Steps this one runs, under its
+	// own config, status and flags.
+	Like  string            `json:"like"`
+	Steps []json.RawMessage `json:"steps"`
+}
+
+// hasInitial reports whether a scenario starts from the repository
+// icechunk-python recorded in testdata/writer/initial/<name>.
+func (sc scenario) hasInitial() bool {
+	return sc.Config != nil || sc.Status != nil || len(sc.Setup) > 0 || len(sc.DisabledFlags) > 0
 }
 
 type step struct {
@@ -124,6 +138,22 @@ func loadScenarios(t *testing.T) (map[string]scenario, []string) {
 	if err := json.Unmarshal(raw, &sc); err != nil {
 		t.Fatal(err)
 	}
+	for name, s := range sc {
+		if s.Like == "" {
+			continue
+		}
+		other, ok := sc[s.Like]
+		if !ok || other.Like != "" {
+			t.Fatalf("scenario %s is like %q, which is not a scenario with its own steps", name, s.Like)
+		}
+		if s.Setup == nil {
+			s.Setup = other.Setup
+		}
+		if s.Steps == nil {
+			s.Steps = other.Steps
+		}
+		sc[name] = s
+	}
 	return sc, sortedKeys(sc)
 }
 
@@ -182,6 +212,10 @@ func category(err error) string {
 	switch {
 	case err == nil:
 		return "ok"
+	case errors.Is(err, icechunk.ErrFeatureDisabled):
+		var disabled *icechunk.FeatureDisabledError
+		errors.As(err, &disabled)
+		return "error:flag:" + disabled.Flag
 	case errors.Is(err, icechunk.ErrConflict):
 		return "error:conflict"
 	case errors.Is(err, icechunk.ErrNoChanges), errors.Is(err, icechunk.ErrReadOnlySession),
@@ -751,9 +785,22 @@ func canonicalOf(ctx context.Context, dir string) (map[string]any, error) {
 		"ops_log":      opsLog,
 		"ancestry":     ancestryOf,
 		"status":       info.Status.Availability,
-		"config":       configEntry(cfg),
-		"snapshots":    snapshots,
+		"feature_flags": map[string]any{
+			"enabled": flagIDs(info.EnabledFeatureFlags), "disabled": flagIDs(info.DisabledFeatureFlags),
+		},
+		"config":    configEntry(cfg),
+		"snapshots": snapshots,
 	}, nil
+}
+
+// flagIDs lists feature flag ids as the canonical description does.
+func flagIDs(ids []uint16) []int {
+	out := make([]int, len(ids))
+	for i, id := range ids {
+		out[i] = int(id)
+	}
+	sort.Ints(out)
+	return out
 }
 
 func describeSnapshotGo(ctx context.Context, repo *icechunk.Repository, id icechunk.SnapshotID) (map[string]any, map[string][]icechunk.ManifestID, error) {
@@ -967,11 +1014,11 @@ func runGo(t *testing.T, name string, sc scenario, dir string, steps []step, wri
 }
 
 // createRepo creates a scenario's repository with the Go writer, or, for a
-// scenario with a config or status, copies the empty repository
-// icechunk-python created with it.
+// scenario with a config, status or disabled feature flags, copies the
+// repository icechunk-python created with them.
 func createRepo(t *testing.T, name string, sc scenario, dir string) {
 	t.Helper()
-	if sc.Config != nil || sc.Status != nil {
+	if sc.hasInitial() {
 		if err := os.CopyFS(dir, os.DirFS(writerTestdata+"/initial/"+name)); err != nil {
 			t.Fatalf("copying the initial repository (run scenario.py record): %v", err)
 		}
@@ -1161,7 +1208,9 @@ func TestWriterScenariosLive(t *testing.T) {
 				if creator == "go" {
 					createRepo(t, name, scenarios[name], dir)
 				} else {
-					d.call(t, map[string]any{"cmd": "create", "repo": dir, "config": scenarios[name].Config, "status": scenarios[name].Status})
+					sc := scenarios[name]
+					d.call(t, map[string]any{"cmd": "create", "repo": dir, "config": sc.Config, "status": sc.Status,
+						"setup": sc.Setup, "disabled_flags": sc.DisabledFlags})
 				}
 				runners := map[string]runner{"go": newGoRunner(t, dir), "http": newHTTPRunner(t, dir)}
 				outcomes, errs := make([]string, len(steps)), make([]error, len(steps))

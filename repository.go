@@ -558,7 +558,14 @@ func (r *Repository) Ancestry(ctx context.Context, v Version) iter.Seq2[Snapshot
 				yield(SnapshotInfo{}, err)
 				return
 			}
-			for {
+			// As upstream (since 2.4.0): an ancestry visits each snapshot at
+			// most once, so more steps than snapshots means the parents of a
+			// malformed repo info file form a cycle.
+			for steps := 0; ; steps++ {
+				if steps >= len(info.Snapshots) {
+					yield(SnapshotInfo{}, fmt.Errorf("%w: snapshot parents form a cycle at %s", ErrFormat, id))
+					return
+				}
 				si, ok := info.snapshot(id)
 				if !ok {
 					yield(SnapshotInfo{}, fmt.Errorf("%w: %s", ErrSnapshotNotFound, id))

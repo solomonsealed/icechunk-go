@@ -1,0 +1,2318 @@
+{
+ "_meta": {
+  "icechunk": "2.4.1",
+  "numpy": "2.5.4",
+  "zarr": "3.4.1"
+ },
+ "canonical": {
+  "ancestry": {
+   "branch:main": [
+    "empty",
+    "create then delete group",
+    "c1",
+    "Repository initialized"
+   ]
+  },
+  "branches": {
+   "main": "empty"
+  },
+  "commits": {
+   "Repository initialized": {
+    "metadata": {
+     "__icechunk": {
+      "is_root": true
+     }
+    },
+    "parent": null
+   },
+   "c1": {
+    "metadata": {},
+    "parent": "Repository initialized"
+   },
+   "create then delete group": {
+    "metadata": {},
+    "parent": "c1"
+   },
+   "empty": {
+    "metadata": {},
+    "parent": "create then delete group"
+   }
+  },
+  "config": null,
+  "deleted_tags": [],
+  "diffs": {
+   "c1": {
+    "deleted_arrays": [],
+    "deleted_groups": [],
+    "new_arrays": [
+     "/a_del",
+     "/attrs",
+     "/chunks",
+     "/fill",
+     "/grow",
+     "/ndim",
+     "/raw",
+     "/repl",
+     "/same",
+     "/shrink",
+     "/virt",
+     "/w",
+     "/wd",
+     "/ws"
+    ],
+    "new_groups": [
+     "/",
+     "/e2_g",
+     "/e_g",
+     "/g_attrs",
+     "/g_del"
+    ],
+    "updated_arrays": [],
+    "updated_chunks": {
+     "/chunks": [
+      [
+       0
+      ],
+      [
+       1
+      ]
+     ],
+     "/fill": [
+      [
+       0
+      ],
+      [
+       1
+      ]
+     ],
+     "/repl": [
+      [
+       0
+      ]
+     ]
+    },
+    "updated_groups": []
+   },
+   "create then delete group": {
+    "deleted_arrays": [],
+    "deleted_groups": [],
+    "new_arrays": [],
+    "new_groups": [],
+    "updated_arrays": [],
+    "updated_chunks": {},
+    "updated_groups": []
+   },
+   "empty": {
+    "deleted_arrays": [],
+    "deleted_groups": [],
+    "new_arrays": [],
+    "new_groups": [],
+    "updated_arrays": [],
+    "updated_chunks": {},
+    "updated_groups": []
+   }
+  },
+  "feature_flags": {
+   "disabled": [
+    7,
+    8,
+    9,
+    10,
+    11
+   ],
+   "enabled": []
+  },
+  "ops_log": [
+   [
+    "NewCommit",
+    "main",
+    "empty",
+    null
+   ],
+   [
+    "NewCommit",
+    "main",
+    "create then delete group",
+    null
+   ],
+   [
+    "FeatureFlagChanged",
+    null,
+    null,
+    null
+   ],
+   [
+    "FeatureFlagChanged",
+    null,
+    null,
+    null
+   ],
+   [
+    "FeatureFlagChanged",
+    null,
+    null,
+    null
+   ],
+   [
+    "FeatureFlagChanged",
+    null,
+    null,
+    null
+   ],
+   [
+    "FeatureFlagChanged",
+    null,
+    null,
+    null
+   ],
+   [
+    "NewCommit",
+    "main",
+    "c1",
+    null
+   ],
+   [
+    "RepoInitialized",
+    null,
+    null,
+    null
+   ]
+  ],
+  "snapshots": {
+   "Repository initialized": {
+    "keys": [],
+    "nodes": {}
+   },
+   "c1": {
+    "keys": [
+     "a_del/zarr.json",
+     "attrs/zarr.json",
+     "chunks/c/0",
+     "chunks/c/1",
+     "chunks/zarr.json",
+     "e2_g/zarr.json",
+     "e_g/zarr.json",
+     "fill/c/0",
+     "fill/c/1",
+     "fill/zarr.json",
+     "g_attrs/zarr.json",
+     "g_del/zarr.json",
+     "grow/zarr.json",
+     "ndim/zarr.json",
+     "raw/zarr.json",
+     "repl/c/0",
+     "repl/zarr.json",
+     "same/zarr.json",
+     "shrink/zarr.json",
+     "virt/zarr.json",
+     "w/zarr.json",
+     "wd/zarr.json",
+     "ws/zarr.json",
+     "zarr.json"
+    ],
+    "nodes": {
+     "/": {
+      "type": "group",
+      "zarr_json": {
+       "attributes": {
+        "a": 1
+       },
+       "node_type": "group",
+       "zarr_format": 3
+      }
+     },
+     "/a_del": {
+      "chunks": {},
+      "manifest_extents": [],
+      "manifests_kept": 0,
+      "type": "array",
+      "values": "66687aadf862bd77",
+      "zarr_json": {
+       "chunk_grid": {
+        "configuration": {
+         "chunk_shape": [
+          2
+         ]
+        },
+        "name": "regular"
+       },
+       "chunk_key_encoding": {
+        "configuration": {
+         "separator": "/"
+        },
+        "name": "default"
+       },
+       "codecs": [
+        {
+         "configuration": {
+          "endian": "little"
+         },
+         "name": "bytes"
+        }
+       ],
+       "data_type": "int32",
+       "fill_value": 0,
+       "node_type": "array",
+       "shape": [
+        8
+       ],
+       "zarr_format": 3
+      }
+     },
+     "/attrs": {
+      "chunks": {},
+      "manifest_extents": [],
+      "manifests_kept": 0,
+      "type": "array",
+      "values": "f5a5fd42d16a2030",
+      "zarr_json": {
+       "chunk_grid": {
+        "configuration": {
+         "chunk_shape": [
+          2,
+          2
+         ]
+        },
+        "name": "regular"
+       },
+       "chunk_key_encoding": {
+        "configuration": {
+         "separator": "/"
+        },
+        "name": "default"
+       },
+       "codecs": [
+        {
+         "configuration": {
+          "endian": "little"
+         },
+         "name": "bytes"
+        }
+       ],
+       "data_type": "int32",
+       "fill_value": 0,
+       "node_type": "array",
+       "shape": [
+        4,
+        4
+       ],
+       "zarr_format": 3
+      }
+     },
+     "/chunks": {
+      "chunks": {
+       "0": "inline:ecaec67f921770e3",
+       "1": "inline:02143a7ae8357c4d"
+      },
+      "manifest_extents": [
+       [
+        [
+         0,
+         2
+        ]
+       ]
+      ],
+      "manifests_kept": 0,
+      "type": "array",
+      "values": "8e2b683ad2af21b7",
+      "zarr_json": {
+       "chunk_grid": {
+        "configuration": {
+         "chunk_shape": [
+          2
+         ]
+        },
+        "name": "regular"
+       },
+       "chunk_key_encoding": {
+        "configuration": {
+         "separator": "/"
+        },
+        "name": "default"
+       },
+       "codecs": [
+        {
+         "configuration": {
+          "endian": "little"
+         },
+         "name": "bytes"
+        }
+       ],
+       "data_type": "int32",
+       "fill_value": 0,
+       "node_type": "array",
+       "shape": [
+        8
+       ],
+       "zarr_format": 3
+      }
+     },
+     "/e2_g": {
+      "type": "group",
+      "zarr_json": {
+       "attributes": {
+        "k": 1
+       },
+       "node_type": "group",
+       "zarr_format": 3
+      }
+     },
+     "/e_g": {
+      "type": "group",
+      "zarr_json": {
+       "attributes": {
+        "k": 1
+       },
+       "node_type": "group",
+       "zarr_format": 3
+      }
+     },
+     "/fill": {
+      "chunks": {
+       "0": "inline:315af205e74a2409",
+       "1": "inline:85d6cdc731ff42fa"
+      },
+      "manifest_extents": [
+       [
+        [
+         0,
+         2
+        ]
+       ]
+      ],
+      "manifests_kept": 0,
+      "type": "array",
+      "values": "581e19fb6289ceda",
+      "zarr_json": {
+       "chunk_grid": {
+        "configuration": {
+         "chunk_shape": [
+          2
+         ]
+        },
+        "name": "regular"
+       },
+       "chunk_key_encoding": {
+        "configuration": {
+         "separator": "/"
+        },
+        "name": "default"
+       },
+       "codecs": [
+        {
+         "configuration": {
+          "endian": "little"
+         },
+         "name": "bytes"
+        }
+       ],
+       "data_type": "int32",
+       "fill_value": 0,
+       "node_type": "array",
+       "shape": [
+        8
+       ],
+       "zarr_format": 3
+      }
+     },
+     "/g_attrs": {
+      "type": "group",
+      "zarr_json": {
+       "attributes": {
+        "k": 1
+       },
+       "node_type": "group",
+       "zarr_format": 3
+      }
+     },
+     "/g_del": {
+      "type": "group",
+      "zarr_json": {
+       "attributes": {
+        "k": 1
+       },
+       "node_type": "group",
+       "zarr_format": 3
+      }
+     },
+     "/grow": {
+      "chunks": {},
+      "manifest_extents": [],
+      "manifests_kept": 0,
+      "type": "array",
+      "values": "f5a5fd42d16a2030",
+      "zarr_json": {
+       "chunk_grid": {
+        "configuration": {
+         "chunk_shape": [
+          2,
+          2
+         ]
+        },
+        "name": "regular"
+       },
+       "chunk_key_encoding": {
+        "configuration": {
+         "separator": "/"
+        },
+        "name": "default"
+       },
+       "codecs": [
+        {
+         "configuration": {
+          "endian": "little"
+         },
+         "name": "bytes"
+        }
+       ],
+       "data_type": "int32",
+       "fill_value": 0,
+       "node_type": "array",
+       "shape": [
+        4,
+        4
+       ],
+       "zarr_format": 3
+      }
+     },
+     "/ndim": {
+      "chunks": {},
+      "manifest_extents": [],
+      "manifests_kept": 0,
+      "type": "array",
+      "values": "f5a5fd42d16a2030",
+      "zarr_json": {
+       "chunk_grid": {
+        "configuration": {
+         "chunk_shape": [
+          2,
+          2
+         ]
+        },
+        "name": "regular"
+       },
+       "chunk_key_encoding": {
+        "configuration": {
+         "separator": "/"
+        },
+        "name": "default"
+       },
+       "codecs": [
+        {
+         "configuration": {
+          "endian": "little"
+         },
+         "name": "bytes"
+        }
+       ],
+       "data_type": "int32",
+       "fill_value": 0,
+       "node_type": "array",
+       "shape": [
+        4,
+        4
+       ],
+       "zarr_format": 3
+      }
+     },
+     "/raw": {
+      "chunks": {},
+      "manifest_extents": [],
+      "manifests_kept": 0,
+      "type": "array",
+      "values": "66687aadf862bd77",
+      "zarr_json": {
+       "chunk_grid": {
+        "configuration": {
+         "chunk_shape": [
+          2
+         ]
+        },
+        "name": "regular"
+       },
+       "chunk_key_encoding": {
+        "configuration": {
+         "separator": "/"
+        },
+        "name": "default"
+       },
+       "codecs": [
+        {
+         "configuration": {
+          "endian": "little"
+         },
+         "name": "bytes"
+        }
+       ],
+       "data_type": "int32",
+       "fill_value": 0,
+       "node_type": "array",
+       "shape": [
+        8
+       ],
+       "zarr_format": 3
+      }
+     },
+     "/repl": {
+      "chunks": {
+       "0": "inline:916f84e441b3fada"
+      },
+      "manifest_extents": [
+       [
+        [
+         0,
+         1
+        ]
+       ]
+      ],
+      "manifests_kept": 0,
+      "type": "array",
+      "values": "ea9474485bd8015a",
+      "zarr_json": {
+       "chunk_grid": {
+        "configuration": {
+         "chunk_shape": [
+          2
+         ]
+        },
+        "name": "regular"
+       },
+       "chunk_key_encoding": {
+        "configuration": {
+         "separator": "/"
+        },
+        "name": "default"
+       },
+       "codecs": [
+        {
+         "configuration": {
+          "endian": "little"
+         },
+         "name": "bytes"
+        }
+       ],
+       "data_type": "int32",
+       "fill_value": 0,
+       "node_type": "array",
+       "shape": [
+        8
+       ],
+       "zarr_format": 3
+      }
+     },
+     "/same": {
+      "chunks": {},
+      "manifest_extents": [],
+      "manifests_kept": 0,
+      "type": "array",
+      "values": "f5a5fd42d16a2030",
+      "zarr_json": {
+       "chunk_grid": {
+        "configuration": {
+         "chunk_shape": [
+          2,
+          2
+         ]
+        },
+        "name": "regular"
+       },
+       "chunk_key_encoding": {
+        "configuration": {
+         "separator": "/"
+        },
+        "name": "default"
+       },
+       "codecs": [
+        {
+         "configuration": {
+          "endian": "little"
+         },
+         "name": "bytes"
+        }
+       ],
+       "data_type": "int32",
+       "fill_value": 0,
+       "node_type": "array",
+       "shape": [
+        4,
+        4
+       ],
+       "zarr_format": 3
+      }
+     },
+     "/shrink": {
+      "chunks": {},
+      "manifest_extents": [],
+      "manifests_kept": 0,
+      "type": "array",
+      "values": "f5a5fd42d16a2030",
+      "zarr_json": {
+       "chunk_grid": {
+        "configuration": {
+         "chunk_shape": [
+          2,
+          2
+         ]
+        },
+        "name": "regular"
+       },
+       "chunk_key_encoding": {
+        "configuration": {
+         "separator": "/"
+        },
+        "name": "default"
+       },
+       "codecs": [
+        {
+         "configuration": {
+          "endian": "little"
+         },
+         "name": "bytes"
+        }
+       ],
+       "data_type": "int32",
+       "fill_value": 0,
+       "node_type": "array",
+       "shape": [
+        4,
+        4
+       ],
+       "zarr_format": 3
+      }
+     },
+     "/virt": {
+      "chunks": {},
+      "manifest_extents": [],
+      "manifests_kept": 0,
+      "type": "array",
+      "values": "66687aadf862bd77",
+      "zarr_json": {
+       "chunk_grid": {
+        "configuration": {
+         "chunk_shape": [
+          2
+         ]
+        },
+        "name": "regular"
+       },
+       "chunk_key_encoding": {
+        "configuration": {
+         "separator": "/"
+        },
+        "name": "default"
+       },
+       "codecs": [
+        {
+         "configuration": {
+          "endian": "little"
+         },
+         "name": "bytes"
+        }
+       ],
+       "data_type": "int32",
+       "fill_value": 0,
+       "node_type": "array",
+       "shape": [
+        8
+       ],
+       "zarr_format": 3
+      }
+     },
+     "/w": {
+      "chunks": {},
+      "manifest_extents": [],
+      "manifests_kept": 0,
+      "type": "array",
+      "values": "f5a5fd42d16a2030",
+      "zarr_json": {
+       "chunk_grid": {
+        "configuration": {
+         "chunk_shape": [
+          2,
+          2
+         ]
+        },
+        "name": "regular"
+       },
+       "chunk_key_encoding": {
+        "configuration": {
+         "separator": "/"
+        },
+        "name": "default"
+       },
+       "codecs": [
+        {
+         "configuration": {
+          "endian": "little"
+         },
+         "name": "bytes"
+        }
+       ],
+       "data_type": "int32",
+       "fill_value": 0,
+       "node_type": "array",
+       "shape": [
+        4,
+        4
+       ],
+       "zarr_format": 3
+      }
+     },
+     "/wd": {
+      "chunks": {},
+      "manifest_extents": [],
+      "manifests_kept": 0,
+      "type": "array",
+      "values": "f5a5fd42d16a2030",
+      "zarr_json": {
+       "chunk_grid": {
+        "configuration": {
+         "chunk_shape": [
+          2,
+          2
+         ]
+        },
+        "name": "regular"
+       },
+       "chunk_key_encoding": {
+        "configuration": {
+         "separator": "/"
+        },
+        "name": "default"
+       },
+       "codecs": [
+        {
+         "configuration": {
+          "endian": "little"
+         },
+         "name": "bytes"
+        }
+       ],
+       "data_type": "int32",
+       "fill_value": 0,
+       "node_type": "array",
+       "shape": [
+        4,
+        4
+       ],
+       "zarr_format": 3
+      }
+     },
+     "/ws": {
+      "chunks": {},
+      "manifest_extents": [],
+      "manifests_kept": 0,
+      "type": "array",
+      "values": "66687aadf862bd77",
+      "zarr_json": {
+       "chunk_grid": {
+        "configuration": {
+         "chunk_shape": [
+          2
+         ]
+        },
+        "name": "regular"
+       },
+       "chunk_key_encoding": {
+        "configuration": {
+         "separator": "/"
+        },
+        "name": "default"
+       },
+       "codecs": [
+        {
+         "configuration": {
+          "endian": "little"
+         },
+         "name": "bytes"
+        }
+       ],
+       "data_type": "int32",
+       "fill_value": 0,
+       "node_type": "array",
+       "shape": [
+        8
+       ],
+       "zarr_format": 3
+      }
+     }
+    }
+   },
+   "create then delete group": {
+    "keys": [
+     "a_del/zarr.json",
+     "attrs/zarr.json",
+     "chunks/c/0",
+     "chunks/c/1",
+     "chunks/zarr.json",
+     "e2_g/zarr.json",
+     "e_g/zarr.json",
+     "fill/c/0",
+     "fill/c/1",
+     "fill/zarr.json",
+     "g_attrs/zarr.json",
+     "g_del/zarr.json",
+     "grow/zarr.json",
+     "ndim/zarr.json",
+     "raw/zarr.json",
+     "repl/c/0",
+     "repl/zarr.json",
+     "same/zarr.json",
+     "shrink/zarr.json",
+     "virt/zarr.json",
+     "w/zarr.json",
+     "wd/zarr.json",
+     "ws/zarr.json",
+     "zarr.json"
+    ],
+    "nodes": {
+     "/": {
+      "type": "group",
+      "zarr_json": {
+       "attributes": {
+        "a": 1
+       },
+       "node_type": "group",
+       "zarr_format": 3
+      }
+     },
+     "/a_del": {
+      "chunks": {},
+      "manifest_extents": [],
+      "manifests_kept": 0,
+      "type": "array",
+      "values": "66687aadf862bd77",
+      "zarr_json": {
+       "chunk_grid": {
+        "configuration": {
+         "chunk_shape": [
+          2
+         ]
+        },
+        "name": "regular"
+       },
+       "chunk_key_encoding": {
+        "configuration": {
+         "separator": "/"
+        },
+        "name": "default"
+       },
+       "codecs": [
+        {
+         "configuration": {
+          "endian": "little"
+         },
+         "name": "bytes"
+        }
+       ],
+       "data_type": "int32",
+       "fill_value": 0,
+       "node_type": "array",
+       "shape": [
+        8
+       ],
+       "zarr_format": 3
+      }
+     },
+     "/attrs": {
+      "chunks": {},
+      "manifest_extents": [],
+      "manifests_kept": 0,
+      "type": "array",
+      "values": "f5a5fd42d16a2030",
+      "zarr_json": {
+       "chunk_grid": {
+        "configuration": {
+         "chunk_shape": [
+          2,
+          2
+         ]
+        },
+        "name": "regular"
+       },
+       "chunk_key_encoding": {
+        "configuration": {
+         "separator": "/"
+        },
+        "name": "default"
+       },
+       "codecs": [
+        {
+         "configuration": {
+          "endian": "little"
+         },
+         "name": "bytes"
+        }
+       ],
+       "data_type": "int32",
+       "fill_value": 0,
+       "node_type": "array",
+       "shape": [
+        4,
+        4
+       ],
+       "zarr_format": 3
+      }
+     },
+     "/chunks": {
+      "chunks": {
+       "0": "inline:ecaec67f921770e3",
+       "1": "inline:02143a7ae8357c4d"
+      },
+      "manifest_extents": [
+       [
+        [
+         0,
+         2
+        ]
+       ]
+      ],
+      "manifests_kept": 1,
+      "type": "array",
+      "values": "8e2b683ad2af21b7",
+      "zarr_json": {
+       "chunk_grid": {
+        "configuration": {
+         "chunk_shape": [
+          2
+         ]
+        },
+        "name": "regular"
+       },
+       "chunk_key_encoding": {
+        "configuration": {
+         "separator": "/"
+        },
+        "name": "default"
+       },
+       "codecs": [
+        {
+         "configuration": {
+          "endian": "little"
+         },
+         "name": "bytes"
+        }
+       ],
+       "data_type": "int32",
+       "fill_value": 0,
+       "node_type": "array",
+       "shape": [
+        8
+       ],
+       "zarr_format": 3
+      }
+     },
+     "/e2_g": {
+      "type": "group",
+      "zarr_json": {
+       "attributes": {
+        "k": 1
+       },
+       "node_type": "group",
+       "zarr_format": 3
+      }
+     },
+     "/e_g": {
+      "type": "group",
+      "zarr_json": {
+       "attributes": {
+        "k": 1
+       },
+       "node_type": "group",
+       "zarr_format": 3
+      }
+     },
+     "/fill": {
+      "chunks": {
+       "0": "inline:315af205e74a2409",
+       "1": "inline:85d6cdc731ff42fa"
+      },
+      "manifest_extents": [
+       [
+        [
+         0,
+         2
+        ]
+       ]
+      ],
+      "manifests_kept": 1,
+      "type": "array",
+      "values": "581e19fb6289ceda",
+      "zarr_json": {
+       "chunk_grid": {
+        "configuration": {
+         "chunk_shape": [
+          2
+         ]
+        },
+        "name": "regular"
+       },
+       "chunk_key_encoding": {
+        "configuration": {
+         "separator": "/"
+        },
+        "name": "default"
+       },
+       "codecs": [
+        {
+         "configuration": {
+          "endian": "little"
+         },
+         "name": "bytes"
+        }
+       ],
+       "data_type": "int32",
+       "fill_value": 0,
+       "node_type": "array",
+       "shape": [
+        8
+       ],
+       "zarr_format": 3
+      }
+     },
+     "/g_attrs": {
+      "type": "group",
+      "zarr_json": {
+       "attributes": {
+        "k": 1
+       },
+       "node_type": "group",
+       "zarr_format": 3
+      }
+     },
+     "/g_del": {
+      "type": "group",
+      "zarr_json": {
+       "attributes": {
+        "k": 1
+       },
+       "node_type": "group",
+       "zarr_format": 3
+      }
+     },
+     "/grow": {
+      "chunks": {},
+      "manifest_extents": [],
+      "manifests_kept": 0,
+      "type": "array",
+      "values": "f5a5fd42d16a2030",
+      "zarr_json": {
+       "chunk_grid": {
+        "configuration": {
+         "chunk_shape": [
+          2,
+          2
+         ]
+        },
+        "name": "regular"
+       },
+       "chunk_key_encoding": {
+        "configuration": {
+         "separator": "/"
+        },
+        "name": "default"
+       },
+       "codecs": [
+        {
+         "configuration": {
+          "endian": "little"
+         },
+         "name": "bytes"
+        }
+       ],
+       "data_type": "int32",
+       "fill_value": 0,
+       "node_type": "array",
+       "shape": [
+        4,
+        4
+       ],
+       "zarr_format": 3
+      }
+     },
+     "/ndim": {
+      "chunks": {},
+      "manifest_extents": [],
+      "manifests_kept": 0,
+      "type": "array",
+      "values": "f5a5fd42d16a2030",
+      "zarr_json": {
+       "chunk_grid": {
+        "configuration": {
+         "chunk_shape": [
+          2,
+          2
+         ]
+        },
+        "name": "regular"
+       },
+       "chunk_key_encoding": {
+        "configuration": {
+         "separator": "/"
+        },
+        "name": "default"
+       },
+       "codecs": [
+        {
+         "configuration": {
+          "endian": "little"
+         },
+         "name": "bytes"
+        }
+       ],
+       "data_type": "int32",
+       "fill_value": 0,
+       "node_type": "array",
+       "shape": [
+        4,
+        4
+       ],
+       "zarr_format": 3
+      }
+     },
+     "/raw": {
+      "chunks": {},
+      "manifest_extents": [],
+      "manifests_kept": 0,
+      "type": "array",
+      "values": "66687aadf862bd77",
+      "zarr_json": {
+       "chunk_grid": {
+        "configuration": {
+         "chunk_shape": [
+          2
+         ]
+        },
+        "name": "regular"
+       },
+       "chunk_key_encoding": {
+        "configuration": {
+         "separator": "/"
+        },
+        "name": "default"
+       },
+       "codecs": [
+        {
+         "configuration": {
+          "endian": "little"
+         },
+         "name": "bytes"
+        }
+       ],
+       "data_type": "int32",
+       "fill_value": 0,
+       "node_type": "array",
+       "shape": [
+        8
+       ],
+       "zarr_format": 3
+      }
+     },
+     "/repl": {
+      "chunks": {
+       "0": "inline:916f84e441b3fada"
+      },
+      "manifest_extents": [
+       [
+        [
+         0,
+         1
+        ]
+       ]
+      ],
+      "manifests_kept": 1,
+      "type": "array",
+      "values": "ea9474485bd8015a",
+      "zarr_json": {
+       "chunk_grid": {
+        "configuration": {
+         "chunk_shape": [
+          2
+         ]
+        },
+        "name": "regular"
+       },
+       "chunk_key_encoding": {
+        "configuration": {
+         "separator": "/"
+        },
+        "name": "default"
+       },
+       "codecs": [
+        {
+         "configuration": {
+          "endian": "little"
+         },
+         "name": "bytes"
+        }
+       ],
+       "data_type": "int32",
+       "fill_value": 0,
+       "node_type": "array",
+       "shape": [
+        8
+       ],
+       "zarr_format": 3
+      }
+     },
+     "/same": {
+      "chunks": {},
+      "manifest_extents": [],
+      "manifests_kept": 0,
+      "type": "array",
+      "values": "f5a5fd42d16a2030",
+      "zarr_json": {
+       "chunk_grid": {
+        "configuration": {
+         "chunk_shape": [
+          2,
+          2
+         ]
+        },
+        "name": "regular"
+       },
+       "chunk_key_encoding": {
+        "configuration": {
+         "separator": "/"
+        },
+        "name": "default"
+       },
+       "codecs": [
+        {
+         "configuration": {
+          "endian": "little"
+         },
+         "name": "bytes"
+        }
+       ],
+       "data_type": "int32",
+       "fill_value": 0,
+       "node_type": "array",
+       "shape": [
+        4,
+        4
+       ],
+       "zarr_format": 3
+      }
+     },
+     "/shrink": {
+      "chunks": {},
+      "manifest_extents": [],
+      "manifests_kept": 0,
+      "type": "array",
+      "values": "f5a5fd42d16a2030",
+      "zarr_json": {
+       "chunk_grid": {
+        "configuration": {
+         "chunk_shape": [
+          2,
+          2
+         ]
+        },
+        "name": "regular"
+       },
+       "chunk_key_encoding": {
+        "configuration": {
+         "separator": "/"
+        },
+        "name": "default"
+       },
+       "codecs": [
+        {
+         "configuration": {
+          "endian": "little"
+         },
+         "name": "bytes"
+        }
+       ],
+       "data_type": "int32",
+       "fill_value": 0,
+       "node_type": "array",
+       "shape": [
+        4,
+        4
+       ],
+       "zarr_format": 3
+      }
+     },
+     "/virt": {
+      "chunks": {},
+      "manifest_extents": [],
+      "manifests_kept": 0,
+      "type": "array",
+      "values": "66687aadf862bd77",
+      "zarr_json": {
+       "chunk_grid": {
+        "configuration": {
+         "chunk_shape": [
+          2
+         ]
+        },
+        "name": "regular"
+       },
+       "chunk_key_encoding": {
+        "configuration": {
+         "separator": "/"
+        },
+        "name": "default"
+       },
+       "codecs": [
+        {
+         "configuration": {
+          "endian": "little"
+         },
+         "name": "bytes"
+        }
+       ],
+       "data_type": "int32",
+       "fill_value": 0,
+       "node_type": "array",
+       "shape": [
+        8
+       ],
+       "zarr_format": 3
+      }
+     },
+     "/w": {
+      "chunks": {},
+      "manifest_extents": [],
+      "manifests_kept": 0,
+      "type": "array",
+      "values": "f5a5fd42d16a2030",
+      "zarr_json": {
+       "chunk_grid": {
+        "configuration": {
+         "chunk_shape": [
+          2,
+          2
+         ]
+        },
+        "name": "regular"
+       },
+       "chunk_key_encoding": {
+        "configuration": {
+         "separator": "/"
+        },
+        "name": "default"
+       },
+       "codecs": [
+        {
+         "configuration": {
+          "endian": "little"
+         },
+         "name": "bytes"
+        }
+       ],
+       "data_type": "int32",
+       "fill_value": 0,
+       "node_type": "array",
+       "shape": [
+        4,
+        4
+       ],
+       "zarr_format": 3
+      }
+     },
+     "/wd": {
+      "chunks": {},
+      "manifest_extents": [],
+      "manifests_kept": 0,
+      "type": "array",
+      "values": "f5a5fd42d16a2030",
+      "zarr_json": {
+       "chunk_grid": {
+        "configuration": {
+         "chunk_shape": [
+          2,
+          2
+         ]
+        },
+        "name": "regular"
+       },
+       "chunk_key_encoding": {
+        "configuration": {
+         "separator": "/"
+        },
+        "name": "default"
+       },
+       "codecs": [
+        {
+         "configuration": {
+          "endian": "little"
+         },
+         "name": "bytes"
+        }
+       ],
+       "data_type": "int32",
+       "fill_value": 0,
+       "node_type": "array",
+       "shape": [
+        4,
+        4
+       ],
+       "zarr_format": 3
+      }
+     },
+     "/ws": {
+      "chunks": {},
+      "manifest_extents": [],
+      "manifests_kept": 0,
+      "type": "array",
+      "values": "66687aadf862bd77",
+      "zarr_json": {
+       "chunk_grid": {
+        "configuration": {
+         "chunk_shape": [
+          2
+         ]
+        },
+        "name": "regular"
+       },
+       "chunk_key_encoding": {
+        "configuration": {
+         "separator": "/"
+        },
+        "name": "default"
+       },
+       "codecs": [
+        {
+         "configuration": {
+          "endian": "little"
+         },
+         "name": "bytes"
+        }
+       ],
+       "data_type": "int32",
+       "fill_value": 0,
+       "node_type": "array",
+       "shape": [
+        8
+       ],
+       "zarr_format": 3
+      }
+     }
+    }
+   },
+   "empty": {
+    "keys": [
+     "a_del/zarr.json",
+     "attrs/zarr.json",
+     "chunks/c/0",
+     "chunks/c/1",
+     "chunks/zarr.json",
+     "e2_g/zarr.json",
+     "e_g/zarr.json",
+     "fill/c/0",
+     "fill/c/1",
+     "fill/zarr.json",
+     "g_attrs/zarr.json",
+     "g_del/zarr.json",
+     "grow/zarr.json",
+     "ndim/zarr.json",
+     "raw/zarr.json",
+     "repl/c/0",
+     "repl/zarr.json",
+     "same/zarr.json",
+     "shrink/zarr.json",
+     "virt/zarr.json",
+     "w/zarr.json",
+     "wd/zarr.json",
+     "ws/zarr.json",
+     "zarr.json"
+    ],
+    "nodes": {
+     "/": {
+      "type": "group",
+      "zarr_json": {
+       "attributes": {
+        "a": 1
+       },
+       "node_type": "group",
+       "zarr_format": 3
+      }
+     },
+     "/a_del": {
+      "chunks": {},
+      "manifest_extents": [],
+      "manifests_kept": 0,
+      "type": "array",
+      "values": "66687aadf862bd77",
+      "zarr_json": {
+       "chunk_grid": {
+        "configuration": {
+         "chunk_shape": [
+          2
+         ]
+        },
+        "name": "regular"
+       },
+       "chunk_key_encoding": {
+        "configuration": {
+         "separator": "/"
+        },
+        "name": "default"
+       },
+       "codecs": [
+        {
+         "configuration": {
+          "endian": "little"
+         },
+         "name": "bytes"
+        }
+       ],
+       "data_type": "int32",
+       "fill_value": 0,
+       "node_type": "array",
+       "shape": [
+        8
+       ],
+       "zarr_format": 3
+      }
+     },
+     "/attrs": {
+      "chunks": {},
+      "manifest_extents": [],
+      "manifests_kept": 0,
+      "type": "array",
+      "values": "f5a5fd42d16a2030",
+      "zarr_json": {
+       "chunk_grid": {
+        "configuration": {
+         "chunk_shape": [
+          2,
+          2
+         ]
+        },
+        "name": "regular"
+       },
+       "chunk_key_encoding": {
+        "configuration": {
+         "separator": "/"
+        },
+        "name": "default"
+       },
+       "codecs": [
+        {
+         "configuration": {
+          "endian": "little"
+         },
+         "name": "bytes"
+        }
+       ],
+       "data_type": "int32",
+       "fill_value": 0,
+       "node_type": "array",
+       "shape": [
+        4,
+        4
+       ],
+       "zarr_format": 3
+      }
+     },
+     "/chunks": {
+      "chunks": {
+       "0": "inline:ecaec67f921770e3",
+       "1": "inline:02143a7ae8357c4d"
+      },
+      "manifest_extents": [
+       [
+        [
+         0,
+         2
+        ]
+       ]
+      ],
+      "manifests_kept": 1,
+      "type": "array",
+      "values": "8e2b683ad2af21b7",
+      "zarr_json": {
+       "chunk_grid": {
+        "configuration": {
+         "chunk_shape": [
+          2
+         ]
+        },
+        "name": "regular"
+       },
+       "chunk_key_encoding": {
+        "configuration": {
+         "separator": "/"
+        },
+        "name": "default"
+       },
+       "codecs": [
+        {
+         "configuration": {
+          "endian": "little"
+         },
+         "name": "bytes"
+        }
+       ],
+       "data_type": "int32",
+       "fill_value": 0,
+       "node_type": "array",
+       "shape": [
+        8
+       ],
+       "zarr_format": 3
+      }
+     },
+     "/e2_g": {
+      "type": "group",
+      "zarr_json": {
+       "attributes": {
+        "k": 1
+       },
+       "node_type": "group",
+       "zarr_format": 3
+      }
+     },
+     "/e_g": {
+      "type": "group",
+      "zarr_json": {
+       "attributes": {
+        "k": 1
+       },
+       "node_type": "group",
+       "zarr_format": 3
+      }
+     },
+     "/fill": {
+      "chunks": {
+       "0": "inline:315af205e74a2409",
+       "1": "inline:85d6cdc731ff42fa"
+      },
+      "manifest_extents": [
+       [
+        [
+         0,
+         2
+        ]
+       ]
+      ],
+      "manifests_kept": 1,
+      "type": "array",
+      "values": "581e19fb6289ceda",
+      "zarr_json": {
+       "chunk_grid": {
+        "configuration": {
+         "chunk_shape": [
+          2
+         ]
+        },
+        "name": "regular"
+       },
+       "chunk_key_encoding": {
+        "configuration": {
+         "separator": "/"
+        },
+        "name": "default"
+       },
+       "codecs": [
+        {
+         "configuration": {
+          "endian": "little"
+         },
+         "name": "bytes"
+        }
+       ],
+       "data_type": "int32",
+       "fill_value": 0,
+       "node_type": "array",
+       "shape": [
+        8
+       ],
+       "zarr_format": 3
+      }
+     },
+     "/g_attrs": {
+      "type": "group",
+      "zarr_json": {
+       "attributes": {
+        "k": 1
+       },
+       "node_type": "group",
+       "zarr_format": 3
+      }
+     },
+     "/g_del": {
+      "type": "group",
+      "zarr_json": {
+       "attributes": {
+        "k": 1
+       },
+       "node_type": "group",
+       "zarr_format": 3
+      }
+     },
+     "/grow": {
+      "chunks": {},
+      "manifest_extents": [],
+      "manifests_kept": 0,
+      "type": "array",
+      "values": "f5a5fd42d16a2030",
+      "zarr_json": {
+       "chunk_grid": {
+        "configuration": {
+         "chunk_shape": [
+          2,
+          2
+         ]
+        },
+        "name": "regular"
+       },
+       "chunk_key_encoding": {
+        "configuration": {
+         "separator": "/"
+        },
+        "name": "default"
+       },
+       "codecs": [
+        {
+         "configuration": {
+          "endian": "little"
+         },
+         "name": "bytes"
+        }
+       ],
+       "data_type": "int32",
+       "fill_value": 0,
+       "node_type": "array",
+       "shape": [
+        4,
+        4
+       ],
+       "zarr_format": 3
+      }
+     },
+     "/ndim": {
+      "chunks": {},
+      "manifest_extents": [],
+      "manifests_kept": 0,
+      "type": "array",
+      "values": "f5a5fd42d16a2030",
+      "zarr_json": {
+       "chunk_grid": {
+        "configuration": {
+         "chunk_shape": [
+          2,
+          2
+         ]
+        },
+        "name": "regular"
+       },
+       "chunk_key_encoding": {
+        "configuration": {
+         "separator": "/"
+        },
+        "name": "default"
+       },
+       "codecs": [
+        {
+         "configuration": {
+          "endian": "little"
+         },
+         "name": "bytes"
+        }
+       ],
+       "data_type": "int32",
+       "fill_value": 0,
+       "node_type": "array",
+       "shape": [
+        4,
+        4
+       ],
+       "zarr_format": 3
+      }
+     },
+     "/raw": {
+      "chunks": {},
+      "manifest_extents": [],
+      "manifests_kept": 0,
+      "type": "array",
+      "values": "66687aadf862bd77",
+      "zarr_json": {
+       "chunk_grid": {
+        "configuration": {
+         "chunk_shape": [
+          2
+         ]
+        },
+        "name": "regular"
+       },
+       "chunk_key_encoding": {
+        "configuration": {
+         "separator": "/"
+        },
+        "name": "default"
+       },
+       "codecs": [
+        {
+         "configuration": {
+          "endian": "little"
+         },
+         "name": "bytes"
+        }
+       ],
+       "data_type": "int32",
+       "fill_value": 0,
+       "node_type": "array",
+       "shape": [
+        8
+       ],
+       "zarr_format": 3
+      }
+     },
+     "/repl": {
+      "chunks": {
+       "0": "inline:916f84e441b3fada"
+      },
+      "manifest_extents": [
+       [
+        [
+         0,
+         1
+        ]
+       ]
+      ],
+      "manifests_kept": 1,
+      "type": "array",
+      "values": "ea9474485bd8015a",
+      "zarr_json": {
+       "chunk_grid": {
+        "configuration": {
+         "chunk_shape": [
+          2
+         ]
+        },
+        "name": "regular"
+       },
+       "chunk_key_encoding": {
+        "configuration": {
+         "separator": "/"
+        },
+        "name": "default"
+       },
+       "codecs": [
+        {
+         "configuration": {
+          "endian": "little"
+         },
+         "name": "bytes"
+        }
+       ],
+       "data_type": "int32",
+       "fill_value": 0,
+       "node_type": "array",
+       "shape": [
+        8
+       ],
+       "zarr_format": 3
+      }
+     },
+     "/same": {
+      "chunks": {},
+      "manifest_extents": [],
+      "manifests_kept": 0,
+      "type": "array",
+      "values": "f5a5fd42d16a2030",
+      "zarr_json": {
+       "chunk_grid": {
+        "configuration": {
+         "chunk_shape": [
+          2,
+          2
+         ]
+        },
+        "name": "regular"
+       },
+       "chunk_key_encoding": {
+        "configuration": {
+         "separator": "/"
+        },
+        "name": "default"
+       },
+       "codecs": [
+        {
+         "configuration": {
+          "endian": "little"
+         },
+         "name": "bytes"
+        }
+       ],
+       "data_type": "int32",
+       "fill_value": 0,
+       "node_type": "array",
+       "shape": [
+        4,
+        4
+       ],
+       "zarr_format": 3
+      }
+     },
+     "/shrink": {
+      "chunks": {},
+      "manifest_extents": [],
+      "manifests_kept": 0,
+      "type": "array",
+      "values": "f5a5fd42d16a2030",
+      "zarr_json": {
+       "chunk_grid": {
+        "configuration": {
+         "chunk_shape": [
+          2,
+          2
+         ]
+        },
+        "name": "regular"
+       },
+       "chunk_key_encoding": {
+        "configuration": {
+         "separator": "/"
+        },
+        "name": "default"
+       },
+       "codecs": [
+        {
+         "configuration": {
+          "endian": "little"
+         },
+         "name": "bytes"
+        }
+       ],
+       "data_type": "int32",
+       "fill_value": 0,
+       "node_type": "array",
+       "shape": [
+        4,
+        4
+       ],
+       "zarr_format": 3
+      }
+     },
+     "/virt": {
+      "chunks": {},
+      "manifest_extents": [],
+      "manifests_kept": 0,
+      "type": "array",
+      "values": "66687aadf862bd77",
+      "zarr_json": {
+       "chunk_grid": {
+        "configuration": {
+         "chunk_shape": [
+          2
+         ]
+        },
+        "name": "regular"
+       },
+       "chunk_key_encoding": {
+        "configuration": {
+         "separator": "/"
+        },
+        "name": "default"
+       },
+       "codecs": [
+        {
+         "configuration": {
+          "endian": "little"
+         },
+         "name": "bytes"
+        }
+       ],
+       "data_type": "int32",
+       "fill_value": 0,
+       "node_type": "array",
+       "shape": [
+        8
+       ],
+       "zarr_format": 3
+      }
+     },
+     "/w": {
+      "chunks": {},
+      "manifest_extents": [],
+      "manifests_kept": 0,
+      "type": "array",
+      "values": "f5a5fd42d16a2030",
+      "zarr_json": {
+       "chunk_grid": {
+        "configuration": {
+         "chunk_shape": [
+          2,
+          2
+         ]
+        },
+        "name": "regular"
+       },
+       "chunk_key_encoding": {
+        "configuration": {
+         "separator": "/"
+        },
+        "name": "default"
+       },
+       "codecs": [
+        {
+         "configuration": {
+          "endian": "little"
+         },
+         "name": "bytes"
+        }
+       ],
+       "data_type": "int32",
+       "fill_value": 0,
+       "node_type": "array",
+       "shape": [
+        4,
+        4
+       ],
+       "zarr_format": 3
+      }
+     },
+     "/wd": {
+      "chunks": {},
+      "manifest_extents": [],
+      "manifests_kept": 0,
+      "type": "array",
+      "values": "f5a5fd42d16a2030",
+      "zarr_json": {
+       "chunk_grid": {
+        "configuration": {
+         "chunk_shape": [
+          2,
+          2
+         ]
+        },
+        "name": "regular"
+       },
+       "chunk_key_encoding": {
+        "configuration": {
+         "separator": "/"
+        },
+        "name": "default"
+       },
+       "codecs": [
+        {
+         "configuration": {
+          "endian": "little"
+         },
+         "name": "bytes"
+        }
+       ],
+       "data_type": "int32",
+       "fill_value": 0,
+       "node_type": "array",
+       "shape": [
+        4,
+        4
+       ],
+       "zarr_format": 3
+      }
+     },
+     "/ws": {
+      "chunks": {},
+      "manifest_extents": [],
+      "manifests_kept": 0,
+      "type": "array",
+      "values": "66687aadf862bd77",
+      "zarr_json": {
+       "chunk_grid": {
+        "configuration": {
+         "chunk_shape": [
+          2
+         ]
+        },
+        "name": "regular"
+       },
+       "chunk_key_encoding": {
+        "configuration": {
+         "separator": "/"
+        },
+        "name": "default"
+       },
+       "codecs": [
+        {
+         "configuration": {
+          "endian": "little"
+         },
+         "name": "bytes"
+        }
+       ],
+       "data_type": "int32",
+       "fill_value": 0,
+       "node_type": "array",
+       "shape": [
+        8
+       ],
+       "zarr_format": 3
+      }
+     }
+    }
+   }
+  },
+  "status": "online",
+  "tags": {},
+  "updates": [
+   [
+    "NewCommit",
+    "main",
+    "empty",
+    null
+   ],
+   [
+    "NewCommit",
+    "main",
+    "create then delete group",
+    null
+   ],
+   [
+    "FeatureFlagChanged",
+    null,
+    null,
+    null
+   ],
+   [
+    "FeatureFlagChanged",
+    null,
+    null,
+    null
+   ],
+   [
+    "FeatureFlagChanged",
+    null,
+    null,
+    null
+   ],
+   [
+    "FeatureFlagChanged",
+    null,
+    null,
+    null
+   ],
+   [
+    "FeatureFlagChanged",
+    null,
+    null,
+    null
+   ],
+   [
+    "NewCommit",
+    "main",
+    "c1",
+    null
+   ],
+   [
+    "RepoInitialized",
+    null,
+    null,
+    null
+   ]
+  ]
+ },
+ "outcomes": [
+  "ok",
+  "ok",
+  "error:flag:create_new_nodes",
+  "ok",
+  "ok",
+  "error:flag:create_new_nodes",
+  "ok",
+  "ok",
+  "ok",
+  "error:flag:create_new_nodes",
+  "ok",
+  "ok",
+  "ok",
+  "error:flag:create_new_nodes",
+  "ok",
+  "ok",
+  "error:flag:delete_nodes",
+  "ok",
+  "ok",
+  "error:flag:delete_nodes",
+  "ok",
+  "ok",
+  "error:flag:update_chunks",
+  "ok",
+  "ok",
+  "error:flag:update_chunks",
+  "ok",
+  "ok",
+  "error:flag:update_chunks",
+  "ok",
+  "ok",
+  "error:flag:update_chunks",
+  "ok",
+  "ok",
+  "error:flag:update_chunks",
+  "ok",
+  "ok",
+  "error:flag:update_chunks",
+  "ok",
+  "ok",
+  "error:flag:update_chunks",
+  "ok",
+  "ok",
+  "error:flag:update_array_metadata",
+  "ok",
+  "ok",
+  "error:flag:update_array_metadata",
+  "ok",
+  "ok",
+  "error:flag:update_chunks",
+  "ok",
+  "ok",
+  "error:flag:update_array_metadata",
+  "ok",
+  "ok",
+  "error:flag:update_chunks",
+  "ok",
+  "ok",
+  "ok",
+  "error:flag:update_chunks",
+  "ok",
+  "ok",
+  "error:flag:update_group_metadata",
+  "ok",
+  "ok",
+  "error:flag:update_group_metadata",
+  "ok",
+  "ok",
+  "ok",
+  "ok",
+  "error:flag:create_new_nodes",
+  "ok",
+  "ok",
+  "ok",
+  "ok",
+  "ok",
+  "ok",
+  "ok",
+  "error:flag:delete_nodes",
+  "ok",
+  "error:session",
+  "ok",
+  "ok",
+  "ok",
+  "ok",
+  "ok",
+  "ok",
+  "ok",
+  "ok",
+  "error:flag:create_new_nodes",
+  "ok",
+  "ok",
+  "ok",
+  "ok",
+  "ok",
+  "error:flag:delete_nodes",
+  "ok",
+  "ok",
+  "ok",
+  "ok",
+  "error:flag:update_chunks",
+  "ok",
+  "ok",
+  "ok",
+  "error:flag:update_array_metadata"
+ ]
+}

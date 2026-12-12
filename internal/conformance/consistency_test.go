@@ -921,16 +921,8 @@ func TestPythonRepoInfo(t *testing.T) {
 			"set_at":       ts(info.Status.SetAt),
 			"reason":       optString(info.Status.Reason),
 		})
-		flags := func(f []uint16) []int {
-			out := []int{}
-			for _, x := range f {
-				out = append(out, int(x))
-			}
-			sort.Ints(out)
-			return out
-		}
 		expectSame(t, "feature flags", want.FeatureFlags, map[string]any{
-			"enabled": flags(info.EnabledFeatureFlags), "disabled": flags(info.DisabledFeatureFlags),
+			"enabled": flagIDs(info.EnabledFeatureFlags), "disabled": flagIDs(info.DisabledFeatureFlags),
 		})
 		cfg, err := fx.repo.Config(ctx)
 		if err != nil {

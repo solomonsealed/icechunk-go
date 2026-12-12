@@ -12,7 +12,7 @@ import (
 
 // CompatibleVersion is the upstream Icechunk release this module is aligned
 // with. Files and objects it writes carry upstream's client name for it
-// ("ic-2.3.1"), and requests upstream's User-Agent product token.
+// ("ic-2.4.1"), and requests upstream's User-Agent product token.
 const CompatibleVersion = format.CompatibleVersion
 
 // UserAgentProduct is the product token the User-Agent header of every
@@ -27,7 +27,7 @@ const UserAgentProduct = "icechunk/" + CompatibleVersion
 // storage.WithUserAgent), so that the bucket owner can break traffic down
 // in access logs. A chunk read of an attributed repository sends
 //
-//	weatherlib/0.9 icechunk/2.3.1 (workload=nightly-ingest; principal=u_123; array=g/temperature; chunk=0/1/2)
+//	weatherlib/0.9 icechunk/2.4.1 (workload=nightly-ingest; principal=u_123; array=g/temperature; chunk=0/1/2)
 //
 // The repository adds the array path and chunk coordinates itself: chunk
 // reads and writes (virtual chunks included) carry both, manifest reads and
