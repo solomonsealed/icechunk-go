@@ -53,7 +53,8 @@ spec v1) stays with the official library; see
   with `Options.MaxMetadataSize`, a repo info file, snapshot, manifest or
   transaction log that decompresses to more than the limit is refused with
   `ErrMetadataTooLarge`. zstd can expand a file more than 30,000 times, so
-  set it where repositories are not trusted or memory is short.
+  set it where repositories are not trusted or memory is short (the example
+  Worker sets 64 MiB).
 - **An HTTP service** (`serve`): JSON API plus a read-only Zarr store, so
   zarr-python, zarrita.js and similar clients can read a repository through a
   Worker, and optional token-protected endpoints that create and write arrays.

@@ -17,6 +17,8 @@
 //	DEFAULT_REF         ref used when a request names none (default "main")
 //	REPO_INFO_TTL       how long branch/tag lookups are cached, e.g. "10s"
 //	CACHE_MB            snapshot/manifest cache size in MiB (default 32)
+//	MAX_METADATA_MB     largest size in MiB that a metadata file may
+//	                    decompress to (default 64; 0 for no limit)
 //	VIRTUAL_CONTAINERS  JSON object mapping virtual chunk URL prefixes to
 //	                    "https://..." base URLs or "r2:<BINDING>[/prefix]"
 //	WRITE_TOKEN         secret enabling the write endpoints (POST /arrays/...,
@@ -29,6 +31,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -90,6 +93,16 @@ func newService(ctx context.Context, env cfworker.Env) (*serve.Service, error) {
 			return nil, fmt.Errorf("CACHE_MB: invalid value %q", mb)
 		}
 		opts.CacheBytes = int64(n) << 20
+	}
+	// Half an isolate's memory: a metadata file that decompresses to more
+	// cannot be held in one, and trying to ends the isolate.
+	opts.MaxMetadataSize = 64 << 20
+	if mb := env.Var("MAX_METADATA_MB"); mb != "" {
+		n, err := strconv.ParseInt(mb, 10, 64)
+		if err != nil || n < 0 || n > math.MaxInt64>>20 {
+			return nil, fmt.Errorf("MAX_METADATA_MB: invalid value %q", mb)
+		}
+		opts.MaxMetadataSize = n << 20
 	}
 	if ttl := env.Var("REPO_INFO_TTL"); ttl != "" {
 		d, err := time.ParseDuration(ttl)

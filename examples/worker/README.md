@@ -61,6 +61,7 @@ python ../python-writer/write_repo.py --r2-bucket icechunk-repos --prefix demo
 | `DEFAULT_REF` | ref used when a request names none (default `main`) |
 | `REPO_INFO_TTL` | how long branch/tag lookups are cached per isolate (default `10s`) |
 | `CACHE_MB` | decoded snapshot/manifest cache per isolate, in MiB (default `32`; isolates have 128 MB) |
+| `MAX_METADATA_MB` | largest size, in MiB, that the repo info file, a snapshot, a manifest or a transaction log may decompress to (default `64`, half an isolate's memory; `0` for no limit). A larger file is refused with an error |
 | `WRITE_TOKEN` (secret) | enables the write endpoints for `Authorization: Bearer <token>` (`wrangler secret put WRITE_TOKEN`) |
 | `CREATE_IF_MISSING` | `"true"` creates the repository on first use |
 | `VIRTUAL_CONTAINERS` | JSON object mapping virtual chunk URL prefixes to `https://…` base URLs or `r2:<BINDING>[/prefix]` |
@@ -90,7 +91,8 @@ python ../python-writer/write_repo.py --r2-bucket icechunk-repos --prefix demo
 Manifests are kept decoded but not expanded: a manifest holding 500,000
 virtual chunk refs (4 MB on disk) costs about 43 MB of Go heap, with ~2 µs
 lookups. Manifests larger than `CACHE_MB` are not cached and are fetched
-again by every request that needs them. For large arrays served from a
+again by every request that needs them, and those that decompress to more
+than `MAX_METADATA_MB` are refused. For large arrays served from a
 Worker, use Icechunk's manifest splitting (`ManifestSplittingConfig` in
 icechunk-python) so each request only loads the manifests covering the
 chunks it reads.
