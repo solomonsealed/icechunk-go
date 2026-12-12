@@ -128,9 +128,9 @@ func deref(s *string) string {
 }
 
 // parseRepoInfo decodes a `repo` file (header + compressed flatbuffer).
-func parseRepoInfo(raw []byte) (info *RepoInfo, err error) {
+func parseRepoInfo(raw []byte, limit int64) (info *RepoInfo, err error) {
 	defer recoverFormat(&err)
-	h, doc, err := decodeRepoDoc(raw, false)
+	h, doc, err := decodeRepoDoc(raw, false, limit)
 	if err != nil {
 		return nil, err
 	}

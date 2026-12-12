@@ -274,7 +274,7 @@ func rewriteRepo(t *testing.T, st *storage.Memory, edit func(doc *repoDoc)) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	doc, err := parseRepoDoc(raw)
+	doc, err := parseRepoDoc(raw, 0)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -27,7 +27,7 @@ func TestRepoDocRoundTrip(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		doc, err := parseRepoDoc(raw)
+		doc, err := parseRepoDoc(raw, 0)
 		if err != nil {
 			t.Fatalf("%s: %v", f, err)
 		}
@@ -35,7 +35,7 @@ func TestRepoDocRoundTrip(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: encode: %v", f, err)
 		}
-		again, err := parseRepoDoc(enc)
+		again, err := parseRepoDoc(enc, 0)
 		if err != nil {
 			t.Fatalf("%s: reparse: %v", f, err)
 		}
@@ -43,8 +43,8 @@ func TestRepoDocRoundTrip(t *testing.T) {
 			t.Errorf("%s: document changed in round trip", f)
 		}
 		// The public decoder agrees too.
-		a, err1 := parseRepoInfo(raw)
-		b, err2 := parseRepoInfo(enc)
+		a, err1 := parseRepoInfo(raw, 0)
+		b, err2 := parseRepoInfo(enc, 0)
 		if err1 != nil || err2 != nil {
 			t.Fatalf("%s: %v %v", f, err1, err2)
 		}

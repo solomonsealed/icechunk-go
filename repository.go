@@ -55,6 +55,21 @@ type Options struct {
 	// manifests. Zero means 256 MiB; negative disables caching.
 	CacheBytes int64
 
+	// MaxMetadataSize bounds, in bytes, what a metadata file (the repo info
+	// file, a snapshot, a manifest or a transaction log) may decompress to.
+	// Reading a larger one fails with ErrMetadataTooLarge. Zero or less sets
+	// no limit, as upstream, which has none: a file of a megabyte can then
+	// decompress to tens of gigabytes. Set it when reading repositories
+	// that are not trusted, or where memory is short.
+	//
+	// A file that declares a larger size is refused unread. One that does
+	// not, as upstream's older releases wrote them, is refused once it has
+	// decompressed to the limit and at most a block (128 KiB) more. A file
+	// made to evade that, with a zstd window larger than the limit or in
+	// several frames, can cost about three times the limit in memory
+	// before it is refused. The limit does not bound chunks.
+	MaxMetadataSize int64
+
 	// RepoInfoTTL is how long a fetched repo info file (branches, tags and
 	// the snapshot graph of spec v2 repos) is reused before refetching. Zero
 	// refetches on every ref lookup, which always observes the latest commits.
@@ -156,7 +171,7 @@ func (r *Repository) fetchRepoInfo(ctx context.Context) (*RepoInfo, error) {
 		}
 		return nil, fmt.Errorf("icechunk: reading repo info: %w", err)
 	}
-	info, err := parseRepoInfo(raw)
+	info, err := parseRepoInfo(raw, r.opts.MaxMetadataSize)
 	if err != nil {
 		return nil, fmt.Errorf("icechunk: parsing repo info: %w", err)
 	}
@@ -242,7 +257,7 @@ func (r *Repository) OpsLog(ctx context.Context) iter.Seq2[Update, error] {
 				err = fmt.Errorf("icechunk: reading older repo info %s: %w", prev, gerr)
 				continue
 			}
-			if info, err = parseRepoInfo(raw); err != nil {
+			if info, err = parseRepoInfo(raw, r.opts.MaxMetadataSize); err != nil {
 				err = fmt.Errorf("icechunk: parsing older repo info %s: %w", prev, err)
 			}
 		}
@@ -513,7 +528,7 @@ func (r *Repository) Snapshot(ctx context.Context, id SnapshotID) (*Snapshot, er
 			}
 			return nil, 0, err
 		}
-		s, err := parseSnapshot(raw)
+		s, err := parseSnapshot(raw, r.opts.MaxMetadataSize)
 		if err != nil {
 			return nil, 0, fmt.Errorf("icechunk: snapshot %s: %w", id, err)
 		}
@@ -531,7 +546,7 @@ func (r *Repository) manifest(ctx context.Context, id ManifestID) (*Manifest, er
 		if err != nil {
 			return nil, 0, fmt.Errorf("icechunk: reading manifest %s: %w", id, err)
 		}
-		m, err := parseManifest(raw)
+		m, err := parseManifest(raw, r.opts.MaxMetadataSize)
 		if err != nil {
 			return nil, 0, fmt.Errorf("icechunk: manifest %s: %w", id, err)
 		}

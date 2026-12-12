@@ -76,7 +76,7 @@ func TestCorruptFilesAreErrors(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := parseRepoInfo(raw[:20]); err == nil {
+	if _, err := parseRepoInfo(raw[:20], 0); err == nil {
 		t.Error("truncated header accepted")
 	}
 	// Valid header and zstd frame around garbage flatbuffer bytes.
@@ -92,7 +92,7 @@ func TestCorruptFilesAreErrors(t *testing.T) {
 // payload and re-wraps it, so the header and zstd frame stay valid.
 func mutateFile(t *testing.T, raw []byte, seed int64) []byte {
 	t.Helper()
-	body, err := format.Decompress(raw[format.HeaderLen:])
+	body, err := format.Decompress(raw[format.HeaderLen:], 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -128,9 +128,9 @@ func TestMutatedFlatbuffersDoNotPanic(t *testing.T) {
 				}()
 				switch {
 				case key == "repo":
-					parseRepoInfo(bad)
+					parseRepoInfo(bad, 0)
 				case strings.HasPrefix(key, "snapshots/"):
-					s, err := parseSnapshot(bad)
+					s, err := parseSnapshot(bad, 0)
 					if err != nil {
 						return
 					}
@@ -145,7 +145,7 @@ func TestMutatedFlatbuffersDoNotPanic(t *testing.T) {
 					}
 					s.Node("/group1/big_chunks")
 				default:
-					m, err := parseManifest(bad)
+					m, err := parseManifest(bad, 0)
 					if err != nil {
 						return
 					}
@@ -409,7 +409,7 @@ func PrunedLogsFor(t *testing.T, dir string, id SnapshotID) []string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	doc, err := parseRepoDoc(raw)
+	doc, err := parseRepoDoc(raw, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
