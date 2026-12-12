@@ -279,7 +279,9 @@ func decodedBound(src []byte, limit uint64) (most, window uint64, tooLarge bool)
 			complete = block&1 != 0
 		}
 		if h.HasFCS {
-			stated, all = h.FrameContentSize, min(all, h.FrameContentSize)
+			// Whatever its blocks, as far as they go: the decoder wants
+			// room for what the frame declares before it starts on it.
+			stated, all = h.FrameContentSize, h.FrameContentSize
 		}
 		if stated > limit-least {
 			return 0, window, true

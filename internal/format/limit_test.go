@@ -647,3 +647,41 @@ func TestDecompressLimitPassedInALaterFrame(t *testing.T) {
 		}
 	}
 }
+
+// A frame that declares its size and is cut short, or declares more than it
+// holds, fails as it does without a limit, in a destination of what it
+// declares: not of the limit.
+func TestDecompressLimitOnShortDeclaredFrames(t *testing.T) {
+	const limit = 64 << 20
+	text := bytes.Repeat([]byte("icechunk manifests hold chunk references, "), 24_000)
+	whole := sized(t, text)
+	declaring := func(size uint32) []byte { // a frame that declares size bytes and holds five
+		frame := []byte{0x28, 0xb5, 0x2f, 0xfd, 0x80, 0x00, byte(size), byte(size >> 8), byte(size >> 16), byte(size >> 24)}
+		return append(frame, block(0, 5, true, []byte("hello")...)...)
+	}
+	for name, c := range map[string]struct {
+		frame    []byte
+		declared uint64
+	}{
+		"cut in half":           {whole[:len(whole)/2], uint64(len(text))},
+		"without its last byte": {whole[:len(whole)-1], uint64(len(text))},
+		"declares 1 MiB":        {declaring(1 << 20), 1 << 20},
+		"declares 32 MiB":       {declaring(32 << 20), 32 << 20},
+	} {
+		var h zstd.Header
+		if err := h.Decode(c.frame); err != nil || !h.HasFCS || h.FrameContentSize != c.declared {
+			t.Fatalf("%s: header %+v, %v: want a content size of %d", name, h, err, c.declared)
+		}
+		_, want := Decompress(c.frame, 0)
+		Decompress(c.frame, limit)
+		var out []byte
+		var err error
+		got := allocated(func() { out, err = Decompress(c.frame, limit) })
+		if want == nil || err == nil || err.Error() != want.Error() || out != nil {
+			t.Errorf("%s: %d bytes, %v with a limit; %v without", name, len(out), err, want)
+		}
+		if got > c.declared+1<<20 {
+			t.Errorf("%s: it declares %d KiB and failing on it allocated %d KiB", name, c.declared>>10, got>>10)
+		}
+	}
+}
