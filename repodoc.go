@@ -94,16 +94,16 @@ func strPtr(b []byte) *string {
 
 // parseRepoDoc decodes a complete repo info file to rewrite it, refusing ops
 // log entries it could not write back.
-func parseRepoDoc(raw []byte) (*repoDoc, error) {
-	_, doc, err := decodeRepoDoc(raw, true)
+func parseRepoDoc(raw []byte, limit int64) (*repoDoc, error) {
+	_, doc, err := decodeRepoDoc(raw, true, limit)
 	return doc, err
 }
 
 // decodeRepoDoc decodes a repo info file. Unless strict, ops log entries of
 // unknown type or without a payload are kept with what could be read of them.
-func decodeRepoDoc(raw []byte, strict bool) (h format.Header, doc *repoDoc, err error) {
+func decodeRepoDoc(raw []byte, strict bool, limit int64) (h format.Header, doc *repoDoc, err error) {
 	defer recoverFormat(&err)
-	h, buf, err := format.Decode(raw, format.FileTypeRepoInfo)
+	h, buf, err := format.Decode(raw, format.FileTypeRepoInfo, limit)
 	if err != nil {
 		return h, nil, err
 	}

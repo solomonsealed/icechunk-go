@@ -123,9 +123,9 @@ type Snapshot struct {
 	numNodes  int
 }
 
-func parseSnapshot(raw []byte) (s *Snapshot, err error) {
+func parseSnapshot(raw []byte, limit int64) (s *Snapshot, err error) {
 	defer recoverFormat(&err)
-	h, buf, err := format.Decode(raw, format.FileTypeSnapshot)
+	h, buf, err := format.Decode(raw, format.FileTypeSnapshot, limit)
 	if err != nil {
 		return nil, err
 	}

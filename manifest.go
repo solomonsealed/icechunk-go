@@ -74,9 +74,9 @@ type Manifest struct {
 	dictErr  error
 }
 
-func parseManifest(raw []byte) (m *Manifest, err error) {
+func parseManifest(raw []byte, limit int64) (m *Manifest, err error) {
 	defer recoverFormat(&err)
-	h, buf, err := format.Decode(raw, format.FileTypeManifest)
+	h, buf, err := format.Decode(raw, format.FileTypeManifest, limit)
 	if err != nil {
 		return nil, err
 	}

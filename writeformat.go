@@ -278,9 +278,9 @@ func encodeTxLog(t *txLog) ([]byte, error) {
 
 // parseTxLog decodes the parts of a transaction log used for conflict
 // detection.
-func parseTxLog(raw []byte) (t *txLog, moves int, err error) {
+func parseTxLog(raw []byte, limit int64) (t *txLog, moves int, err error) {
 	defer recoverFormat(&err)
-	_, buf, err := format.Decode(raw, format.FileTypeTransactionLog)
+	_, buf, err := format.Decode(raw, format.FileTypeTransactionLog, limit)
 	if err != nil {
 		return nil, 0, err
 	}

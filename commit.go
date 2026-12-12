@@ -239,7 +239,7 @@ func (r *Repository) updateRepo(ctx context.Context, mutate func(doc *repoDoc, b
 		if err != nil {
 			return fmt.Errorf("icechunk: reading repo info: %w", err)
 		}
-		doc, err := parseRepoDoc(raw)
+		doc, err := parseRepoDoc(raw, r.opts.MaxMetadataSize)
 		if err != nil {
 			return err
 		}
@@ -284,7 +284,7 @@ func (r *Repository) updateRepo(ctx context.Context, mutate func(doc *repoDoc, b
 			}
 			return fmt.Errorf("icechunk: writing repo info: %w", err)
 		}
-		if info, err := parseRepoInfo(enc); err == nil {
+		if info, err := parseRepoInfo(enc, 0); err == nil {
 			r.mu.Lock()
 			r.info, r.infoAt = info, time.Now()
 			r.mu.Unlock()
@@ -768,7 +768,7 @@ func (s *Session) buildCommit(ctx context.Context, base *Snapshot, message strin
 	}); err != nil {
 		return nil, err
 	}
-	if plan.parsed, err = parseSnapshot(plan.snapshot); err != nil {
+	if plan.parsed, err = parseSnapshot(plan.snapshot, 0); err != nil {
 		return nil, fmt.Errorf("icechunk: new snapshot does not decode: %w", err)
 	}
 
@@ -1001,7 +1001,7 @@ func (s *Session) checkRebase(ctx context.Context, base, tip SnapshotID) error {
 	if err != nil {
 		return err
 	}
-	doc, err := parseRepoDoc(raw)
+	doc, err := parseRepoDoc(raw, s.repo.opts.MaxMetadataSize)
 	if err != nil {
 		return err
 	}
@@ -1037,7 +1037,7 @@ func (s *Session) checkRebase(ctx context.Context, base, tip SnapshotID) error {
 		if err != nil {
 			return conflict(fmt.Sprintf("cannot read transaction log of %s: %v", id, err))
 		}
-		tx, moves, err := parseTxLog(raw)
+		tx, moves, err := parseTxLog(raw, s.repo.opts.MaxMetadataSize)
 		if err != nil {
 			return err
 		}

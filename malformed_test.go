@@ -102,7 +102,7 @@ func TestStatusChangeWithoutStatus(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h, buf, err := format.Decode(raw, format.FileTypeRepoInfo)
+	h, buf, err := format.Decode(raw, format.FileTypeRepoInfo, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -128,7 +128,7 @@ func TestStatusChangeWithoutStatus(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := parseRepoDoc(malformed); !errors.Is(err, ErrFormat) || !strings.Contains(err.Error(), "status change without a status") {
+	if _, err := parseRepoDoc(malformed, 0); !errors.Is(err, ErrFormat) || !strings.Contains(err.Error(), "status change without a status") {
 		t.Fatalf("strict parse of the malformed file: %v", err)
 	}
 	if _, err := st.Put(ctx, repoInfoPath, malformed, nil); err != nil {

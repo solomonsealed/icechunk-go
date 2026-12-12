@@ -49,6 +49,11 @@ spec v1) stays with the official library; see
   principal), e.g. `weatherlib/0.9 icechunk/2.4.1 (workload=nightly;
   array=g/temperature; chunk=0/1/2)`. The product token is upstream's, at
   the release this module is aligned with (`icechunk.CompatibleVersion`).
+- **A size limit for metadata files**, off by default as upstream has none:
+  with `Options.MaxMetadataSize`, a repo info file, snapshot, manifest or
+  transaction log that decompresses to more than the limit is refused with
+  `ErrMetadataTooLarge`. zstd can expand a file more than 30,000 times, so
+  set it where repositories are not trusted or memory is short.
 - **An HTTP service** (`serve`): JSON API plus a read-only Zarr store, so
   zarr-python, zarrita.js and similar clients can read a repository through a
   Worker, and optional token-protected endpoints that create and write arrays.

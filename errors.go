@@ -28,6 +28,9 @@ var (
 	ErrChunkModified = errors.New("icechunk: virtual chunk object was modified")
 	// ErrFormat wraps errors for malformed or unsupported on-disk data.
 	ErrFormat = format.ErrFormat
+	// ErrMetadataTooLarge means a metadata file decompresses to more than
+	// Options.MaxMetadataSize.
+	ErrMetadataTooLarge = format.ErrTooLarge
 )
 
 func isNotFound(err error) bool { return errors.Is(err, storage.ErrNotFound) }

@@ -44,7 +44,7 @@ func TestEncodeEnvelope(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h, body, err := Decode(file, FileTypeManifest)
+	h, body, err := Decode(file, FileTypeManifest, 0)
 	if err != nil || string(body) != string(payload) || h.Implementation != ImplementationName || h.SpecVersion != 2 {
 		t.Fatalf("decode = %+v %q %v", h, body, err)
 	}
