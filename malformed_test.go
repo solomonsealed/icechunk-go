@@ -1,9 +1,11 @@
 package icechunk
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -163,5 +165,113 @@ func TestStatusChangeWithoutStatus(t *testing.T) {
 		return !slices.Contains(before, f) && (f == repoInfoPath || strings.HasPrefix(f, overwrittenPrefix))
 	}) {
 		t.Errorf("the repo info file was rewritten or backed up: %v, then %v", before, after)
+	}
+}
+
+// zstdPanicFrame is the proof of concept of GHSA-fpmh-frq8-7rj8: a frame of
+// two blocks whose second Huffman weight table klauspost/compress read out
+// of bounds, and so panicked, before v1.20.2.
+func zstdPanicFrame() []byte {
+	return slices.Concat(
+		[]byte{0x28, 0xb5, 0x2f, 0xfd, 0x00, 0x38, 0x74, 0x06, 0x00, 0x42, 0xb8, 0x32, 0x0d, 0x1a, 0x00, 0x00, 0x00, 0x90, 0xaf, 0xfa, 0xff, 0x03, 0x00, 0x80, 0xff, 0x7f},
+		bytes.Repeat([]byte{0xa5, 0x94, 0x52, 0x4a, 0x29}, 37),
+		[]byte{0xa5, 0x94, 0x12, 0x00, 0xad, 0x56, 0x03, 0xee, 0xff, 0xdf, 0xb3, 0x1a, 0x1c, 0x1a, 0x00, 0xe0, 0xff, 0x1f, 0x0f, 0xb1, 0x9c, 0x5a, 0xcf, 0x4d, 0xe4, 0x1d, 0x7b, 0xab, 0x99, 0x5e, 0x01, 0x51, 0xa4, 0x73, 0xd8, 0xb1, 0xf3, 0x39, 0x4b, 0x67, 0xf6, 0xab, 0x1a, 0xab, 0x1a, 0xab, 0x1a},
+		bytes.Repeat([]byte{0x8c, 0x31, 0xc6, 0x18, 0x63}, 1365),
+		[]byte{0x8c, 0x31},
+		bytes.Repeat([]byte{0x63, 0x8c, 0x31, 0xc6, 0x18}, 1365),
+		[]byte{0x63, 0x2c},
+		bytes.Repeat([]byte{0x31, 0xc6, 0x18, 0x63, 0x8c}, 1365),
+		[]byte{0x31, 0x46},
+		bytes.Repeat([]byte{0x31, 0xc6, 0x18, 0x63, 0x8c}, 1365),
+		[]byte{0x31, 0x06, 0x00},
+	)
+}
+
+// zstdOversizedFrame is a frame of 18 bytes that declares 1 GiB of content
+// and holds one byte of it. klauspost/compress allocated the declared size
+// before decoding a block until v1.20.4.
+func zstdOversizedFrame() []byte {
+	frame := []byte{0x28, 0xb5, 0x2f, 0xfd, 0xc0, 0x00} // magic, an 8 byte content size, a 1 KiB window
+	frame = binary.LittleEndian.AppendUint64(frame, 1<<30)
+	return append(frame, 0x09, 0x00, 0x00, 'x') // a last, raw block of one byte
+}
+
+// A metadata file or a virtual chunk location whose zstd frame is crafted is
+// refused as one that does not decompress: reading it neither panics nor
+// allocates the size that the frame declares.
+func TestCraftedZstdFrames(t *testing.T) {
+	ctx := context.Background()
+	frames := []struct {
+		name  string
+		frame []byte
+	}{
+		{"panic", zstdPanicFrame()},
+		{"oversized", zstdOversizedFrame()},
+	}
+	// Each reads through Open, a session on main and the first chunk of /x.
+	files := []struct{ what, prefix string }{
+		{"repo info", repoInfoPath},
+		{"snapshot", "snapshots/"},
+		{"manifest", "manifests/"},
+	}
+	// refused runs read and checks its error and what it allocated.
+	refused := func(t *testing.T, what string, read func() error) {
+		t.Helper()
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		err := read()
+		runtime.ReadMemStats(&after)
+		if !errors.Is(err, ErrFormat) || !strings.Contains(err.Error(), "decompressing "+what+": ") {
+			t.Errorf("got %v, want a %s that does not decompress", err, what)
+		}
+		if allocated := after.TotalAlloc - before.TotalAlloc; allocated > 16<<20 {
+			t.Errorf("reading allocated %d MiB", allocated>>20)
+		}
+	}
+	for _, f := range frames {
+		for _, file := range files {
+			t.Run(f.name+"/"+file.what, func(t *testing.T) {
+				_, st, _ := flagRepo(t)
+				replaced := 0
+				for _, key := range listFiles(t, st) {
+					if !strings.HasPrefix(key, file.prefix) {
+						continue
+					}
+					raw, err := st.Get(ctx, key, nil)
+					if err != nil {
+						t.Fatal(err)
+					}
+					crafted := append(slices.Clone(raw[:format.HeaderLen]), f.frame...)
+					crafted[format.HeaderLen-1] = format.CompressionZstd
+					if _, err := st.Put(ctx, key, crafted, nil); err != nil {
+						t.Fatal(err)
+					}
+					replaced++
+				}
+				if replaced == 0 {
+					t.Fatalf("no %s among %v", file.what, listFiles(t, st))
+				}
+				refused(t, file.what, func() error {
+					r, err := Open(ctx, st, nil)
+					if err != nil {
+						return err
+					}
+					s, err := r.ReadonlySession(ctx, AtBranch("main"))
+					if err != nil {
+						return err
+					}
+					_, _, err = s.GetChunk(ctx, "/x", []uint32{0})
+					return err
+				})
+			})
+		}
+		t.Run(f.name+"/virtual chunk location", func(t *testing.T) {
+			m := &Manifest{}
+			m.dictOnce.Do(func() { m.dict, m.dictErr = format.NewDictDecoder([]byte("s3://bucket/prefix/")) })
+			refused(t, "virtual chunk location", func() error {
+				_, err := m.decompressLocation(f.frame)
+				return err
+			})
+		})
 	}
 }

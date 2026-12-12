@@ -29,7 +29,7 @@ temperature = zarr.open_array("https://<worker>/zarr/main/temperature", mode="r"
 
 ## Build and run locally
 
-Needs Go ≥ 1.25 and Node (for `npx wrangler`).
+Needs Go ≥ 1.26 and Node (for `npx wrangler`).
 
 ```sh
 ./build.sh                                   # → build/app.wasm (~2.8 MB gzipped) + build/wasm_exec.js
