@@ -247,6 +247,38 @@ func TestDecodeLimit(t *testing.T) {
 	}
 }
 
+// As upstream, whose buffer for a decompressed virtual chunk location is
+// MAX_DECOMPRESSED_LOCATION_SIZE (1024) bytes: a longer location is refused.
+func TestDictDecoderLocationLength(t *testing.T) {
+	dict := []byte("s3://bucket/some/prefix/of/virtual/files/part-00.nc")
+	enc, err := zstd.NewWriter(nil, zstd.WithEncoderDictRaw(0, dict))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dec, err := NewDictDecoder(dict)
+	if err != nil {
+		t.Fatal(err)
+	}
+	location := func(n int) string {
+		return "s3://bucket/some/prefix/" + strings.Repeat("x", n-len("s3://bucket/some/prefix/"))
+	}
+	for _, n := range []int{30, 1023, 1024} {
+		want := location(n)
+		if got, err := dec.Decode(enc.EncodeAll([]byte(want), nil)); err != nil || got != want {
+			t.Errorf("%d bytes: %d bytes, %v", n, len(got), err)
+		}
+	}
+	for _, n := range []int{1025, 1500, 1 << 20} {
+		if got, err := dec.Decode(enc.EncodeAll([]byte(location(n)), nil)); err == nil || got != "" || !strings.Contains(err.Error(), "longer than 1024 bytes") {
+			t.Errorf("%d bytes: %d bytes, %v: want a refusal", n, len(got), err)
+		}
+	}
+	// A refusal leaves the decoder usable.
+	if got, err := dec.Decode(enc.EncodeAll([]byte(location(40)), nil)); err != nil || got != location(40) {
+		t.Errorf("after a refusal: %q, %v", got, err)
+	}
+}
+
 // rawFrame is a frame with the given window descriptor, no content size and
 // the given blocks.
 func rawFrame(windowDescriptor byte, blocks ...[]byte) []byte {

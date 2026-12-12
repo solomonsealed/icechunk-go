@@ -328,11 +328,16 @@ func Decode(buf []byte, want FileType, limit int64) (Header, []byte, error) {
 	return h, nil, fmt.Errorf("%w: unknown compression algorithm %d", ErrFormat, h.Compression)
 }
 
+// MaxLocationLen is the longest virtual chunk location, in bytes, that is
+// read from its compressed form: upstream's MAX_DECOMPRESSED_LOCATION_SIZE.
+const MaxLocationLen = 1024
+
 // DictDecoder decompresses zstd frames that were compressed with a manifest's
 // location dictionary.
 type DictDecoder struct {
 	mu  sync.Mutex
 	dec *zstd.Decoder
+	buf [MaxLocationLen]byte
 }
 
 // NewDictDecoder builds a decoder from a dictionary in zstd's standard format
@@ -345,16 +350,24 @@ func NewDictDecoder(dict []byte) (*DictDecoder, error) {
 	} else {
 		opt = zstd.WithDecoderDictRaw(0, dict)
 	}
-	d, err := zstd.NewReader(nil, zstd.WithDecoderConcurrency(1), opt)
+	d, err := zstd.NewReader(nil, zstd.WithDecoderConcurrency(1), zstd.WithDecodeAllCapLimit(true), opt)
 	if err != nil {
 		return nil, fmt.Errorf("%w: loading location dictionary: %v", ErrFormat, err)
 	}
 	return &DictDecoder{dec: d}, nil
 }
 
-// Decode decompresses one frame.
-func (d *DictDecoder) Decode(src []byte) ([]byte, error) {
+// Decode decompresses one location. As upstream, which decompresses into a
+// buffer of MaxLocationLen bytes, it refuses one that is longer.
+func (d *DictDecoder) Decode(src []byte) (string, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return d.dec.DecodeAll(src, nil)
+	out, err := d.dec.DecodeAll(src, d.buf[:0])
+	if errors.Is(err, zstd.ErrDecoderSizeExceeded) {
+		return "", fmt.Errorf("it is longer than %d bytes", MaxLocationLen)
+	}
+	if err != nil {
+		return "", err
+	}
+	return string(out), nil
 }

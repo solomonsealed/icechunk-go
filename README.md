@@ -54,7 +54,8 @@ spec v1) stays with the official library; see
   transaction log that decompresses to more than the limit is refused with
   `ErrMetadataTooLarge`. zstd can expand a file more than 30,000 times, so
   set it where repositories are not trusted or memory is short (the example
-  Worker sets 64 MiB).
+  Worker sets 64 MiB). As upstream, a dictionary-compressed virtual chunk
+  location of more than 1,024 bytes is refused.
 - **An HTTP service** (`serve`): JSON API plus a read-only Zarr store, so
   zarr-python, zarrita.js and similar clients can read a repository through a
   Worker, and optional token-protected endpoints that create and write arrays.

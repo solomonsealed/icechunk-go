@@ -216,9 +216,9 @@ func (m *Manifest) decompressLocation(comp []byte) (string, error) {
 	if m.dictErr != nil {
 		return "", m.dictErr
 	}
-	out, err := m.dict.Decode(comp)
+	location, err := m.dict.Decode(comp)
 	if err != nil {
 		return "", fmt.Errorf("%w: decompressing virtual chunk location: %v", ErrFormat, err)
 	}
-	return string(out), nil
+	return location, nil
 }

@@ -334,6 +334,29 @@ func TestMaxMetadataSizeReadsFixtures(t *testing.T) {
 	}
 }
 
+// As upstream, whose buffer for a decompressed virtual chunk location is
+// 1024 bytes: a manifest's compressed location of that length is read and
+// a longer one is refused.
+func TestCompressedLocationLength(t *testing.T) {
+	dict := []byte("s3://bucket/prefix/of/the/virtual/files/part-000.nc")
+	enc, err := zstd.NewWriter(nil, zstd.WithEncoderDictRaw(0, dict))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := &Manifest{}
+	m.dictOnce.Do(func() { m.dict, m.dictErr = format.NewDictDecoder(dict) })
+	for _, n := range []int{64, 1024, 1025, 4096} {
+		location := "s3://bucket/prefix/" + strings.Repeat("x", n-len("s3://bucket/prefix/"))
+		got, err := m.decompressLocation(enc.EncodeAll([]byte(location), nil))
+		if n <= 1024 && (err != nil || got != location) {
+			t.Errorf("%d bytes: %d bytes, %v", n, len(got), err)
+		}
+		if n > 1024 && (!errors.Is(err, ErrFormat) || !strings.Contains(err.Error(), "decompressing virtual chunk location: it is longer than 1024 bytes")) {
+			t.Errorf("%d bytes: %d bytes, %v: want a format error", n, len(got), err)
+		}
+	}
+}
+
 // swapStore serves other bytes in place of the repo info file: plain to Get
 // and versioned to GetVersion, each when set.
 type swapStore struct {
