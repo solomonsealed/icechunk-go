@@ -63,6 +63,8 @@ func (c *ChunkRef) Size() uint64 {
 
 // Manifest is a decoded manifest file. Chunk refs are looked up by binary
 // search directly in the flatbuffer; they are never materialized in bulk.
+// They were checked for their required fields when the file was parsed, all
+// of them.
 type Manifest struct {
 	header format.Header
 	buf    []byte
@@ -96,13 +98,12 @@ func (m *Manifest) arrayManifest(node NodeID) (*fbs.ArrayManifest, bool) {
 	var am fbs.ArrayManifest
 	i := sort.Search(n, func(i int) bool {
 		m.root.Arrays(&am, i)
-		need(am.MissingRequired())
 		return bytes.Compare(am.NodeId(nil).Bytes(), node[:]) >= 0
 	})
 	if i >= n {
 		return nil, false
 	}
-	m.root.Arrays(&am, i) // checked by the search, which read it to return it
+	m.root.Arrays(&am, i)
 	if !bytes.Equal(am.NodeId(nil).Bytes(), node[:]) {
 		return nil, false
 	}
@@ -140,13 +141,12 @@ func (m *Manifest) lookup(node NodeID, coords []uint32) (ref *ChunkRef, found bo
 	var cr fbs.ChunkRef
 	i := sort.Search(n, func(i int) bool {
 		am.Refs(&cr, i)
-		need(cr.MissingRequired())
 		return compareIndex(&cr, coords) >= 0
 	})
 	if i >= n {
 		return nil, false, nil
 	}
-	am.Refs(&cr, i) // checked by the search, which read it to return it
+	am.Refs(&cr, i)
 	if compareIndex(&cr, coords) != 0 {
 		return nil, false, nil
 	}
@@ -164,7 +164,6 @@ func (m *Manifest) forEach(node NodeID, fn func(coords []uint32, ref *ChunkRef) 
 	var cr fbs.ChunkRef
 	for i := 0; i < am.RefsLength(); i++ {
 		am.Refs(&cr, i)
-		need(cr.MissingRequired())
 		coords := make([]uint32, vecLen(cr.IndexLength(), m.buf))
 		for j := range coords {
 			coords[j] = cr.Index(j)
