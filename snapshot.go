@@ -108,7 +108,8 @@ type ManifestFileInfo struct {
 }
 
 // Snapshot is a decoded snapshot file. Nodes are decoded on demand straight
-// from the flatbuffer, so large hierarchies stay cheap.
+// from the flatbuffer, so large hierarchies stay cheap. They were checked
+// for their required fields when the file was parsed, all of them.
 type Snapshot struct {
 	header format.Header
 	buf    []byte
@@ -130,7 +131,7 @@ func parseSnapshot(raw []byte, limit int64) (s *Snapshot, err error) {
 		return nil, err
 	}
 	root := fbs.GetRootAsSnapshot(buf, 0)
-	need(root.MissingRequired())
+	whole(root.CheckRequired())
 	s = &Snapshot{header: h, buf: buf, root: root}
 	s.id = idFrom12(root.Id(nil))
 	if p := root.ParentId(nil); p != nil {
@@ -208,14 +209,6 @@ func (s *Snapshot) info() (SnapshotInfo, error) {
 // NumNodes returns the number of arrays and groups.
 func (s *Snapshot) NumNodes() int { return s.numNodes }
 
-// node reads the i-th node into ns, refusing one that lacks a required field.
-// Nodes are checked as they are read, not when the file is parsed, so that a
-// large hierarchy stays cheap to open.
-func (s *Snapshot) node(ns *fbs.NodeSnapshot, i int) {
-	s.root.Nodes(ns, i)
-	need(ns.MissingRequired())
-}
-
 // Node returns the node at an absolute path (e.g. "/", "/group/array").
 func (s *Snapshot) Node(path string) (n *Node, err error) {
 	defer recoverFormat(&err)
@@ -227,11 +220,11 @@ func (s *Snapshot) Node(path string) (n *Node, err error) {
 	count := s.root.NodesLength()
 	var ns fbs.NodeSnapshot
 	i := sort.Search(count, func(i int) bool {
-		s.node(&ns, i)
+		s.root.Nodes(&ns, i)
 		return bytes.Compare(ns.Path(), key) >= 0
 	})
 	if i < count {
-		s.root.Nodes(&ns, i) // checked by the search, which read it to return it
+		s.root.Nodes(&ns, i)
 		if bytes.Equal(ns.Path(), key) {
 			return decodeNode(&ns)
 		}
@@ -246,7 +239,7 @@ func (s *Snapshot) Nodes() (out []*Node, err error) {
 	out = make([]*Node, 0, count)
 	var ns fbs.NodeSnapshot
 	for i := 0; i < count; i++ {
-		s.node(&ns, i)
+		s.root.Nodes(&ns, i)
 		n, err := decodeNode(&ns)
 		if err != nil {
 			return nil, err
@@ -283,7 +276,6 @@ func decodeNode(ns *fbs.NodeSnapshot) (*Node, error) {
 }
 
 func decodeArrayData(a *fbs.ArrayNodeData, path string) (*ArrayInfo, error) {
-	need(a.MissingRequired())
 	info := &ArrayInfo{}
 	// shape_v2 is absent in v1 snapshots; the v1 shape is [] for v2 snapshots
 	// (and for scalars in v1), so branch on shape_v2's presence.
@@ -319,7 +311,6 @@ func decodeArrayData(a *fbs.ArrayNodeData, path string) (*ArrayInfo, error) {
 	var r fbs.ChunkIndexRange
 	for i := 0; i < a.ManifestsLength(); i++ {
 		a.Manifests(&mr, i)
-		need(mr.MissingRequired())
 		ref := ManifestRef{ID: idFrom12(mr.ObjectId(nil))}
 		for j := 0; j < mr.ExtentsLength(); j++ {
 			mr.Extents(&r, j)

@@ -232,13 +232,19 @@ icechunk-go tag    ./repo v1 main
   that `url_prefix`).
 - Rebase conflict detection is coarse: any commit that touched the same
   chunk, or changed or deleted the same node, conflicts.
-- Metadata files are not verified whole. Upstream runs the flatbuffers
-  verifier over a file when it loads it. Here a table is checked when it is
-  read: one that lacks a field its schema requires (the root table of a
-  file of zero bytes lacks them all), or that does not fit in the file, is
-  an error (`ErrFormat`) then. The repo info file and transaction logs are
-  read whole. A snapshot or a manifest that upstream refuses for one node,
-  commit metadata item or chunk ref still serves the others.
+- Metadata files are not verified as upstream verifies them, with the
+  flatbuffers verifier, when it loads one. Here a file is refused when it is
+  loaded (`ErrFormat`) if any of its tables lacks a field its schema
+  requires (the root table of a file of zero bytes lacks them all): the repo
+  info file and transaction logs are read whole, and snapshots and manifests
+  are walked for it. The walk gives up on a snapshot of more than 50,000,000
+  tables and on a manifest of more than 500,000,000, the verifier's limits
+  upstream. It counts only the tables that have required fields, so a file
+  of more tables than upstream reads may still be read. The verifier's other
+  checks are not made. An offset that points outside the file is an error
+  when it is followed: at load for the tables that have required fields,
+  when it is read for anything else. Alignment and the encoding of strings
+  are not checked.
 - As upstream's store addresses only the `default` chunk key encoding with
   separator `/`, arrays with other encodings (zarr-go's `v2` and `template`
   included) are created, but writes through `zarr.Array` to them fail, as
@@ -302,7 +308,13 @@ open an issue, which is worth doing for anything long-lived.
   never panics or runaway allocations. Every table must be refused without
   any one of the fields its schema requires, as upstream's verifier refuses
   it, and so must a file of zero bytes, which reads as a table without
-  fields. The list of required fields is checked against the schemas.
+  fields. Snapshots and manifests must be refused when they are loaded,
+  wherever the table is: in every one of the fixtures, and in files of
+  thousands of tables. The walk that checks them must answer as one written
+  with the generated accessors does, on files with any vtable given to any
+  table and on thousands of random mutations, and must stop at upstream's
+  limit on a file whose tables are shared. The list of required fields, and
+  the tables the walk visits, are checked against the schemas.
 - `testdata/check_http.py` compares zarr-python reading through the HTTP
   service (native or the Worker) with icechunk-python reading the repository
   directly.

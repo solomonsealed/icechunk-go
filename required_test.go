@@ -89,6 +89,8 @@ func withoutField(t *testing.T, buf []byte, pos flatbuffers.UOffsetT, slot flatb
 // A table that lacks a field its schema requires is refused, as upstream's
 // flatbuffers verifier refuses it: every such table, for each of its
 // required fields, wherever a file holds one and by every way of reading it.
+// A file is refused whole: a snapshot or a manifest when it is parsed, for a
+// table that nothing may go on to read.
 func TestMissingRequiredFields(t *testing.T) {
 	ctx := context.Background()
 	r, st, _, c2 := requiredRepo(t)
@@ -189,7 +191,7 @@ func TestMissingRequiredFields(t *testing.T) {
 		t.Fatalf("/x: %+v, %v", x, err)
 	}
 
-	// A snapshot: its root is read when it is parsed, its nodes on demand.
+	// A snapshot: walked when it is parsed, whatever is read from it after.
 	{
 		open := func(raw []byte, then func(*Snapshot) error) error {
 			s, err := parseSnapshot(raw, 0)
@@ -210,14 +212,15 @@ func TestMissingRequiredFields(t *testing.T) {
 			},
 		}}
 		f.header, f.buf = payload(snapshotsPrefix+c2.String(), f.kind)
+		all := []string{"parseSnapshot", "Metadata", "info", "Nodes", "Node"}
 		root := fbs.GetRootAsSnapshot(f.buf, 0)
-		add(f, "Snapshot", "the root", root.Table(), "parseSnapshot")
+		add(f, "Snapshot", "the root", root.Table(), all...)
 		var item fbs.MetadataItem
 		if root.MetadataLength() == 0 {
 			t.Fatal("no snapshot metadata")
 		}
 		root.Metadata(&item, 0)
-		add(f, "MetadataItem", "the commit's metadata", item.Table(), "Metadata", "info")
+		add(f, "MetadataItem", "the commit's metadata", item.Table(), all...)
 		var ns fbs.NodeSnapshot
 		for i := 0; i < root.NodesLength(); i++ {
 			root.Nodes(&ns, i)
@@ -225,8 +228,8 @@ func TestMissingRequiredFields(t *testing.T) {
 			if string(ns.Path()) != "/x" || !ns.NodeData(&data) {
 				continue
 			}
-			add(f, "NodeSnapshot", "an array", ns.Table(), "Nodes", "Node")
-			add(f, "ArrayNodeData", "an array", data, "Nodes", "Node")
+			add(f, "NodeSnapshot", "an array", ns.Table(), all...)
+			add(f, "ArrayNodeData", "an array", data, all...)
 			var a fbs.ArrayNodeData
 			a.Init(data.Bytes, data.Pos)
 			var mr fbs.ManifestRef
@@ -234,13 +237,12 @@ func TestMissingRequiredFields(t *testing.T) {
 				t.Fatal("/x has no manifest")
 			}
 			a.Manifests(&mr, 0)
-			add(f, "ManifestRef", "an array's manifest", mr.Table(), "Nodes", "Node")
+			add(f, "ManifestRef", "an array's manifest", mr.Table(), all...)
 		}
 		files = append(files, f)
 	}
 
-	// A manifest: its root is read when it is parsed, an array's refs when a
-	// chunk is looked up or the chunks are listed.
+	// A manifest: walked when it is parsed, too.
 	{
 		open := func(raw []byte, then func(*Manifest) error) error {
 			m, err := parseManifest(raw, 0)
@@ -261,17 +263,18 @@ func TestMissingRequiredFields(t *testing.T) {
 			},
 		}}
 		f.header, f.buf = payload(manifestsPrefix+x.Array.Manifests[0].ID.String(), f.kind)
+		all := []string{"parseManifest", "lookup", "forEach"}
 		root := fbs.GetRootAsManifest(f.buf, 0)
-		add(f, "Manifest", "the root", root.Table(), "parseManifest")
+		add(f, "Manifest", "the root", root.Table(), all...)
 		var am fbs.ArrayManifest
 		var cr fbs.ChunkRef
 		if root.ArraysLength() != 1 || !root.Arrays(&am, 0) || am.RefsLength() != 2 || !am.Refs(&cr, 0) || cr.IndexLength() != 1 || cr.Index(0) != 0 {
 			t.Fatal("the manifest is not that of the two chunks of /x")
 		}
-		add(f, "ArrayManifest", "an array", am.Table(), "lookup", "forEach")
-		add(f, "ChunkRef", "the chunk looked up", cr.Table(), "lookup", "forEach")
+		add(f, "ArrayManifest", "an array", am.Table(), all...)
+		add(f, "ChunkRef", "the chunk looked up", cr.Table(), all...)
 		am.Refs(&cr, 1)
-		add(f, "ChunkRef", "the chunk next to it", cr.Table(), "lookup", "forEach")
+		add(f, "ChunkRef", "the chunk next to it", cr.Table(), all...)
 		files = append(files, f)
 	}
 

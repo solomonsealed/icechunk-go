@@ -38,7 +38,18 @@ func vecLen(n int, buf []byte) int {
 // empty file. It panics, which recoverFormat turns into an ErrFormat error.
 func need(missing string) {
 	if missing != "" {
-		panic("missing required field " + missing)
+		panic(fbs.MissingField + missing)
+	}
+}
+
+// whole refuses a snapshot or a manifest in which any table lacks a required
+// field; why is what the file's CheckRequired returned. Upstream's verifier
+// walks a file when it loads it, and so does this: a table is then known to
+// have its required fields wherever it is read from afterwards. It panics,
+// as need does.
+func whole(why string) {
+	if why != "" {
+		panic(why)
 	}
 }
 
