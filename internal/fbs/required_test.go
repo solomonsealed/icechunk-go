@@ -13,10 +13,8 @@ import (
 	flatbuffers "github.com/google/flatbuffers/go"
 )
 
-// schemaRequired derives the required fields of every table from
-// schema/*.fbs. A field's vtable slot is 4 plus twice its position in the
-// table, and a union takes two positions: the schemas assign no ids.
-func schemaRequired(t *testing.T) map[string][]RequiredField {
+// schemaSource returns schema/*.fbs, without their comments.
+func schemaSource(t *testing.T) string {
 	t.Helper()
 	files, err := filepath.Glob("schema/*.fbs")
 	if err != nil || len(files) == 0 {
@@ -31,17 +29,26 @@ func schemaRequired(t *testing.T) map[string][]RequiredField {
 		src.Write(regexp.MustCompile(`//[^\n]*`).ReplaceAll(data, nil))
 		src.WriteByte('\n')
 	}
-	if regexp.MustCompile(`\(\s*id\s*:`).MatchString(src.String()) {
+	return src.String()
+}
+
+// schemaRequired derives the required fields of every table from
+// schema/*.fbs. A field's vtable slot is 4 plus twice its position in the
+// table, and a union takes two positions: the schemas assign no ids.
+func schemaRequired(t *testing.T) map[string][]RequiredField {
+	t.Helper()
+	src := schemaSource(t)
+	if regexp.MustCompile(`\(\s*id\s*:`).MatchString(src) {
 		t.Fatal("a schema assigns field ids: slots no longer follow from field order")
 	}
 	unions := map[string]bool{}
-	for _, m := range regexp.MustCompile(`\bunion\s+(\w+)`).FindAllStringSubmatch(src.String(), -1) {
+	for _, m := range regexp.MustCompile(`\bunion\s+(\w+)`).FindAllStringSubmatch(src, -1) {
 		unions[m[1]] = true
 	}
 	field := regexp.MustCompile(`(\w+)\s*:\s*([^;=()]+?)\s*(?:=[^;()]*)?(?:\(([^)]*)\))?\s*;`)
 	out := map[string][]RequiredField{}
 	tables := 0
-	for _, m := range regexp.MustCompile(`\btable\s+(\w+)\s*\{([^}]*)\}`).FindAllStringSubmatch(src.String(), -1) {
+	for _, m := range regexp.MustCompile(`\btable\s+(\w+)\s*\{([^}]*)\}`).FindAllStringSubmatch(src, -1) {
 		tables++
 		table, position := m[1], 0
 		for _, f := range field.FindAllStringSubmatch(m[2], -1) {

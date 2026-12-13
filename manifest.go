@@ -81,7 +81,7 @@ func parseManifest(raw []byte, limit int64) (m *Manifest, err error) {
 		return nil, err
 	}
 	m = &Manifest{header: h, buf: buf, root: fbs.GetRootAsManifest(buf, 0)}
-	need(m.root.MissingRequired())
+	whole(m.root.CheckRequired())
 	m.id = idFrom12(m.root.Id(nil))
 	_ = m.root.ArraysLength()
 	return m, nil
@@ -90,9 +90,7 @@ func parseManifest(raw []byte, limit int64) (m *Manifest, err error) {
 // ID returns the manifest id.
 func (m *Manifest) ID() ManifestID { return m.id }
 
-// arrayManifest finds the chunk refs of node. Like the chunk refs, the array
-// manifests are checked for their required fields as they are read, not when
-// the file is parsed: a manifest can hold millions of refs.
+// arrayManifest finds the chunk refs of node.
 func (m *Manifest) arrayManifest(node NodeID) (*fbs.ArrayManifest, bool) {
 	n := m.root.ArraysLength()
 	var am fbs.ArrayManifest

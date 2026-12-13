@@ -9,8 +9,10 @@
 # same size, alignment 1, same offsets) before running flatc, then expose the
 # raw id bytes through the hand-written helpers in ids.go.
 #
-# required.go, written by hand, lists the fields the schemas mark (required).
-# After a schema change, required_test.go fails until it matches again.
+# required.go, written by hand, lists the fields the schemas mark (required),
+# and walk.go checks them in every table of a snapshot or of a manifest. After
+# a schema change, required_test.go and walk_test.go fail until they match
+# again.
 #
 # Usage: FLATC=/path/to/flatc ./gen.sh   (flatc 25.12.19, same as upstream)
 set -euo pipefail

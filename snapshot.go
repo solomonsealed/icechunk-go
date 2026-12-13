@@ -130,7 +130,7 @@ func parseSnapshot(raw []byte, limit int64) (s *Snapshot, err error) {
 		return nil, err
 	}
 	root := fbs.GetRootAsSnapshot(buf, 0)
-	need(root.MissingRequired())
+	whole(root.CheckRequired())
 	s = &Snapshot{header: h, buf: buf, root: root}
 	s.id = idFrom12(root.Id(nil))
 	if p := root.ParentId(nil); p != nil {
@@ -209,8 +209,6 @@ func (s *Snapshot) info() (SnapshotInfo, error) {
 func (s *Snapshot) NumNodes() int { return s.numNodes }
 
 // node reads the i-th node into ns, refusing one that lacks a required field.
-// Nodes are checked as they are read, not when the file is parsed, so that a
-// large hierarchy stays cheap to open.
 func (s *Snapshot) node(ns *fbs.NodeSnapshot, i int) {
 	s.root.Nodes(ns, i)
 	need(ns.MissingRequired())
