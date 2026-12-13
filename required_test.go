@@ -86,13 +86,12 @@ func withoutField(t *testing.T, buf []byte, pos flatbuffers.UOffsetT, slot flatb
 	return out
 }
 
-// A table of the repo info file that lacks a field its schema requires is
-// refused, as upstream's flatbuffers verifier refuses it: every such table,
-// for each of its required fields, wherever the file holds one and by every
-// way of reading it.
+// A table that lacks a field its schema requires is refused, as upstream's
+// flatbuffers verifier refuses it: every such table, for each of its
+// required fields, wherever a file holds one and by every way of reading it.
 func TestMissingRequiredFields(t *testing.T) {
 	ctx := context.Background()
-	_, st, _, _ := requiredRepo(t)
+	r, st, _, c2 := requiredRepo(t)
 	payload := func(key string, kind format.FileType) (format.Header, []byte) {
 		t.Helper()
 		raw, err := st.Get(ctx, key, nil)
@@ -179,6 +178,121 @@ func TestMissingRequiredFields(t *testing.T) {
 		files = append(files, f)
 	}
 
+	// The array /x, whose node the second snapshot holds and whose two
+	// chunks one manifest.
+	session, err := r.ReadonlySession(ctx, AtSnapshot(c2))
+	if err != nil {
+		t.Fatal(err)
+	}
+	x, err := session.Node("/x")
+	if err != nil || len(x.Array.Manifests) != 1 {
+		t.Fatalf("/x: %+v, %v", x, err)
+	}
+
+	// A snapshot: its root is read when it is parsed, its nodes on demand.
+	{
+		open := func(raw []byte, then func(*Snapshot) error) error {
+			s, err := parseSnapshot(raw, 0)
+			if err != nil {
+				return err
+			}
+			return then(s)
+		}
+		f := &file{kind: format.FileTypeSnapshot, readers: map[string]func([]byte) error{
+			"parseSnapshot": func(raw []byte) error { return open(raw, func(*Snapshot) error { return nil }) },
+			"Metadata": func(raw []byte) error {
+				return open(raw, func(s *Snapshot) error { _, err := s.Metadata(); return err })
+			},
+			"info":  func(raw []byte) error { return open(raw, func(s *Snapshot) error { _, err := s.info(); return err }) },
+			"Nodes": func(raw []byte) error { return open(raw, func(s *Snapshot) error { _, err := s.Nodes(); return err }) },
+			"Node": func(raw []byte) error {
+				return open(raw, func(s *Snapshot) error { _, err := s.Node("/x"); return err })
+			},
+		}}
+		f.header, f.buf = payload(snapshotsPrefix+c2.String(), f.kind)
+		root := fbs.GetRootAsSnapshot(f.buf, 0)
+		add(f, "Snapshot", "the root", root.Table(), "parseSnapshot")
+		var item fbs.MetadataItem
+		if root.MetadataLength() == 0 {
+			t.Fatal("no snapshot metadata")
+		}
+		root.Metadata(&item, 0)
+		add(f, "MetadataItem", "the commit's metadata", item.Table(), "Metadata", "info")
+		var ns fbs.NodeSnapshot
+		for i := 0; i < root.NodesLength(); i++ {
+			root.Nodes(&ns, i)
+			var data flatbuffers.Table
+			if string(ns.Path()) != "/x" || !ns.NodeData(&data) {
+				continue
+			}
+			add(f, "NodeSnapshot", "an array", ns.Table(), "Nodes", "Node")
+			add(f, "ArrayNodeData", "an array", data, "Nodes", "Node")
+			var a fbs.ArrayNodeData
+			a.Init(data.Bytes, data.Pos)
+			var mr fbs.ManifestRef
+			if a.ManifestsLength() == 0 {
+				t.Fatal("/x has no manifest")
+			}
+			a.Manifests(&mr, 0)
+			add(f, "ManifestRef", "an array's manifest", mr.Table(), "Nodes", "Node")
+		}
+		files = append(files, f)
+	}
+
+	// A manifest: its root is read when it is parsed, an array's refs when a
+	// chunk is looked up or the chunks are listed.
+	{
+		open := func(raw []byte, then func(*Manifest) error) error {
+			m, err := parseManifest(raw, 0)
+			if err != nil {
+				return err
+			}
+			return then(m)
+		}
+		f := &file{kind: format.FileTypeManifest, readers: map[string]func([]byte) error{
+			"parseManifest": func(raw []byte) error { return open(raw, func(*Manifest) error { return nil }) },
+			"lookup": func(raw []byte) error {
+				return open(raw, func(m *Manifest) error { _, _, err := m.lookup(x.ID, []uint32{0}); return err })
+			},
+			"forEach": func(raw []byte) error {
+				return open(raw, func(m *Manifest) error {
+					return m.forEach(x.ID, func([]uint32, *ChunkRef) error { return nil })
+				})
+			},
+		}}
+		f.header, f.buf = payload(manifestsPrefix+x.Array.Manifests[0].ID.String(), f.kind)
+		root := fbs.GetRootAsManifest(f.buf, 0)
+		add(f, "Manifest", "the root", root.Table(), "parseManifest")
+		var am fbs.ArrayManifest
+		var cr fbs.ChunkRef
+		if root.ArraysLength() != 1 || !root.Arrays(&am, 0) || am.RefsLength() != 2 || !am.Refs(&cr, 0) || cr.IndexLength() != 1 || cr.Index(0) != 0 {
+			t.Fatal("the manifest is not that of the two chunks of /x")
+		}
+		add(f, "ArrayManifest", "an array", am.Table(), "lookup", "forEach")
+		add(f, "ChunkRef", "the chunk looked up", cr.Table(), "lookup", "forEach")
+		am.Refs(&cr, 1)
+		add(f, "ChunkRef", "the chunk next to it", cr.Table(), "lookup", "forEach")
+		files = append(files, f)
+	}
+
+	// A transaction log: read whole.
+	{
+		f := &file{kind: format.FileTypeTransactionLog, readers: map[string]func([]byte) error{
+			"parseTxLog": func(raw []byte) error { _, _, err := parseTxLog(raw, 0); return err },
+		}}
+		f.header, f.buf = payload("transactions/"+c2.String(), f.kind)
+		root := fbs.GetRootAsTransactionLog(f.buf, 0)
+		add(f, "TransactionLog", "the root", root.Table(), "parseTxLog")
+		var uc fbs.ArrayUpdatedChunks
+		var ci fbs.ChunkIndices
+		if root.UpdatedChunksLength() == 0 || !root.UpdatedChunks(&uc, 0) || uc.ChunksLength() == 0 || !uc.Chunks(&ci, 0) {
+			t.Fatal("the transaction log has no updated chunk")
+		}
+		add(f, "ArrayUpdatedChunks", "an array", uc.Table(), "parseTxLog")
+		add(f, "ChunkIndices", "a chunk", ci.Table(), "parseTxLog")
+		files = append(files, f)
+	}
+
 	tested, refusals := map[string]bool{}, 0
 	for _, f := range files {
 		encode := func(buf []byte) []byte {
@@ -210,6 +324,11 @@ func TestMissingRequiredFields(t *testing.T) {
 			}
 		}
 	}
+	for table := range fbs.Required {
+		if !tested[table] {
+			t.Errorf("no file holds a %s", table)
+		}
+	}
 	t.Logf("%d refusals, of %d tables", refusals, len(tested))
 }
 
@@ -228,8 +347,9 @@ func zeroPayload(t *testing.T, kind format.FileType, n int, compressed bool) []b
 }
 
 // A payload of zero bytes is a flatbuffer whose root table has no field: it
-// read as an empty repository. It is refused for the first field it lacks,
-// as by upstream ("Missing required field `tags`").
+// read as an empty repository, snapshot, manifest or transaction log. It is
+// refused for the first field it lacks, as by upstream ("Missing required
+// field `tags`" for a repo info file, `id` for the others).
 func TestZeroPayloads(t *testing.T) {
 	for _, c := range []struct {
 		kind  format.FileType
@@ -238,6 +358,9 @@ func TestZeroPayloads(t *testing.T) {
 	}{
 		{format.FileTypeRepoInfo, "Repo.tags", func(raw []byte) error { _, err := parseRepoInfo(raw, 0); return err }},
 		{format.FileTypeRepoInfo, "Repo.tags", func(raw []byte) error { _, err := parseRepoDoc(raw, 0); return err }},
+		{format.FileTypeSnapshot, "Snapshot.id", func(raw []byte) error { _, err := parseSnapshot(raw, 0); return err }},
+		{format.FileTypeManifest, "Manifest.id", func(raw []byte) error { _, err := parseManifest(raw, 0); return err }},
+		{format.FileTypeTransactionLog, "TransactionLog.id", func(raw []byte) error { _, _, err := parseTxLog(raw, 0); return err }},
 	} {
 		for _, n := range []int{0, 1, 3, 4, 5, 8, 64, 4096, 2 << 20} {
 			for _, compressed := range []bool{false, true} {
@@ -251,8 +374,9 @@ func TestZeroPayloads(t *testing.T) {
 	}
 }
 
-// The same through a repository: opening it, and updating it from one that
-// was opened before.
+// The same through a repository: opening it, reading a snapshot, reading a
+// chunk, which read as absent, and rebasing over a commit, which had no
+// conflict to find in an empty transaction log.
 func TestZeroPayloadsInARepository(t *testing.T) {
 	ctx := context.Background()
 	zero := func(t *testing.T, st *storage.Memory, prefix string, kind format.FileType) {
@@ -299,6 +423,68 @@ func TestZeroPayloadsInARepository(t *testing.T) {
 			if !slices.Contains(before, key) && (key == repoInfoPath || strings.HasPrefix(key, overwrittenPrefix)) {
 				t.Errorf("%s was written", key)
 			}
+		}
+	})
+
+	t.Run("snapshot", func(t *testing.T) {
+		_, st, c1, _ := requiredRepo(t)
+		zero(t, st, snapshotsPrefix, format.FileTypeSnapshot)
+		r, err := Open(ctx, st, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = r.ReadonlySession(ctx, AtBranch("main"))
+		refused(t, "a session on main", "Snapshot.id", err)
+		_, err = r.ReadonlySession(ctx, AtSnapshot(c1))
+		refused(t, "a session on the first commit", "Snapshot.id", err)
+		_, err = r.WritableSession(ctx, "main")
+		refused(t, "a writable session", "Snapshot.id", err)
+	})
+
+	t.Run("manifest", func(t *testing.T) {
+		_, st, _, _ := requiredRepo(t)
+		read := func() (data []byte, ok bool, err error) {
+			r, err := Open(ctx, st, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			s, err := r.ReadonlySession(ctx, AtBranch("main"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			return s.GetChunk(ctx, "/x", []uint32{1})
+		}
+		if data, ok, err := read(); err != nil || !ok || len(data) != 8 {
+			t.Fatalf("the chunk before: %v, %v, %v", data, ok, err)
+		}
+		zero(t, st, manifestsPrefix, format.FileTypeManifest)
+		data, ok, err := read()
+		refused(t, "reading a chunk", "Manifest.id", err)
+		if ok || data != nil {
+			t.Errorf("the chunk read as %v (present: %v)", data, ok)
+		}
+	})
+
+	t.Run("transaction log", func(t *testing.T) {
+		r, st, _, _ := requiredRepo(t)
+		behind, ahead := flagSession(t, r), flagSession(t, r)
+		for path, s := range map[string]*Session{"/ahead": ahead, "/behind": behind} {
+			if err := s.CreateGroup(ctx, path, nil); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := ahead.Commit(ctx, "ahead", nil); err != nil {
+			t.Fatal(err)
+		}
+		zero(t, st, "transactions/", format.FileTypeTransactionLog)
+		tip, err := r.LookupBranch(ctx, "main")
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = behind.Commit(ctx, "behind", &CommitOptions{Rebase: true})
+		refused(t, "rebasing", "TransactionLog.id", err)
+		if now, err := r.LookupBranch(ctx, "main"); err != nil || now != tip {
+			t.Errorf("main moved from %v to %v (%v)", tip, now, err)
 		}
 	})
 }

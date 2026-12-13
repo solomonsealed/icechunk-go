@@ -81,6 +81,7 @@ func parseManifest(raw []byte, limit int64) (m *Manifest, err error) {
 		return nil, err
 	}
 	m = &Manifest{header: h, buf: buf, root: fbs.GetRootAsManifest(buf, 0)}
+	need(m.root.MissingRequired())
 	m.id = idFrom12(m.root.Id(nil))
 	_ = m.root.ArraysLength()
 	return m, nil
@@ -89,17 +90,21 @@ func parseManifest(raw []byte, limit int64) (m *Manifest, err error) {
 // ID returns the manifest id.
 func (m *Manifest) ID() ManifestID { return m.id }
 
+// arrayManifest finds the chunk refs of node. Like the chunk refs, the array
+// manifests are checked for their required fields as they are read, not when
+// the file is parsed: a manifest can hold millions of refs.
 func (m *Manifest) arrayManifest(node NodeID) (*fbs.ArrayManifest, bool) {
 	n := m.root.ArraysLength()
 	var am fbs.ArrayManifest
 	i := sort.Search(n, func(i int) bool {
 		m.root.Arrays(&am, i)
+		need(am.MissingRequired())
 		return bytes.Compare(am.NodeId(nil).Bytes(), node[:]) >= 0
 	})
 	if i >= n {
 		return nil, false
 	}
-	m.root.Arrays(&am, i)
+	m.root.Arrays(&am, i) // checked by the search, which read it to return it
 	if !bytes.Equal(am.NodeId(nil).Bytes(), node[:]) {
 		return nil, false
 	}
@@ -137,12 +142,13 @@ func (m *Manifest) lookup(node NodeID, coords []uint32) (ref *ChunkRef, found bo
 	var cr fbs.ChunkRef
 	i := sort.Search(n, func(i int) bool {
 		am.Refs(&cr, i)
+		need(cr.MissingRequired())
 		return compareIndex(&cr, coords) >= 0
 	})
 	if i >= n {
 		return nil, false, nil
 	}
-	am.Refs(&cr, i)
+	am.Refs(&cr, i) // checked by the search, which read it to return it
 	if compareIndex(&cr, coords) != 0 {
 		return nil, false, nil
 	}
@@ -160,6 +166,7 @@ func (m *Manifest) forEach(node NodeID, fn func(coords []uint32, ref *ChunkRef) 
 	var cr fbs.ChunkRef
 	for i := 0; i < am.RefsLength(); i++ {
 		am.Refs(&cr, i)
+		need(cr.MissingRequired())
 		coords := make([]uint32, vecLen(cr.IndexLength(), m.buf))
 		for j := range coords {
 			coords[j] = cr.Index(j)

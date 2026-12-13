@@ -232,6 +232,13 @@ icechunk-go tag    ./repo v1 main
   that `url_prefix`).
 - Rebase conflict detection is coarse: any commit that touched the same
   chunk, or changed or deleted the same node, conflicts.
+- Metadata files are not verified whole. Upstream runs the flatbuffers
+  verifier over a file when it loads it. Here a table is checked when it is
+  read: one that lacks a field its schema requires (the root table of a
+  file of zero bytes lacks them all), or that does not fit in the file, is
+  an error (`ErrFormat`) then. The repo info file and transaction logs are
+  read whole. A snapshot or a manifest that upstream refuses for one node,
+  commit metadata item or chunk ref still serves the others.
 - As upstream's store addresses only the `default` chunk key encoding with
   separator `/`, arrays with other encodings (zarr-go's `v2` and `template`
   included) are created, but writes through `zarr.Array` to them fail, as
@@ -292,7 +299,10 @@ open an issue, which is worth doing for anything long-lived.
   Deliberate differences are listed in `acceptedDivergence`, and ones not yet
   fixed in `knownInconsistencies` (these fail with `ICECHUNK_STRICT=1`).
 - Corrupted flatbuffers (thousands of random mutations) must produce errors,
-  never panics or runaway allocations.
+  never panics or runaway allocations. Every table must be refused without
+  any one of the fields its schema requires, as upstream's verifier refuses
+  it, and so must a file of zero bytes, which reads as a table without
+  fields. The list of required fields is checked against the schemas.
 - `testdata/check_http.py` compares zarr-python reading through the HTTP
   service (native or the Worker) with icechunk-python reading the repository
   directly.

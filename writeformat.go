@@ -285,6 +285,7 @@ func parseTxLog(raw []byte, limit int64) (t *txLog, moves int, err error) {
 		return nil, 0, err
 	}
 	root := fbs.GetRootAsTransactionLog(buf, 0)
+	need(root.MissingRequired())
 	t = &txLog{id: idFrom12(root.Id(nil)), updatedChunks: map[NodeID][][]uint32{}}
 	ids := func(n int, get func(*fbs.ObjectId8, int) bool) []NodeID {
 		out := make([]NodeID, vecLen(n, buf))
@@ -305,10 +306,12 @@ func parseTxLog(raw []byte, limit int64) (t *txLog, moves int, err error) {
 	var ci fbs.ChunkIndices
 	for i := 0; i < vecLen(root.UpdatedChunksLength(), buf); i++ {
 		root.UpdatedChunks(&uc, i)
+		need(uc.MissingRequired())
 		var id NodeID
 		copy(id[:], uc.NodeId(nil).Bytes())
 		for j := 0; j < vecLen(uc.ChunksLength(), buf); j++ {
 			uc.Chunks(&ci, j)
+			need(ci.MissingRequired())
 			c := make([]uint32, vecLen(ci.CoordsLength(), buf))
 			for k := range c {
 				c[k] = ci.Coords(k)
