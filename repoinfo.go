@@ -31,6 +31,17 @@ func vecLen(n int, buf []byte) int {
 	return n
 }
 
+// need refuses a table that lacks a field its schema requires; missing is what
+// the table's MissingRequired returned. Upstream's flatbuffers verifier
+// refuses such a table. Here its accessors would answer with defaults, so
+// that a payload of zero bytes, a table without any field, would read as an
+// empty file. It panics, which recoverFormat turns into an ErrFormat error.
+func need(missing string) {
+	if missing != "" {
+		panic("missing required field " + missing)
+	}
+}
+
 // SnapshotInfo summarizes one commit.
 type SnapshotInfo struct {
 	ID SnapshotID

@@ -79,6 +79,7 @@ func rawItems(n int, get func(*fbs.MetadataItem, int) bool) []rawMetadataItem {
 	var it fbs.MetadataItem
 	for i := range out {
 		get(&it, i)
+		need(it.MissingRequired())
 		out[i] = rawMetadataItem{name: string(it.Name()), value: append([]byte(nil), it.ValueBytes()...)}
 	}
 	return out
@@ -100,7 +101,7 @@ func parseRepoDoc(raw []byte, limit int64) (*repoDoc, error) {
 }
 
 // decodeRepoDoc decodes a repo info file. Unless strict, ops log entries of
-// unknown type or without a payload are kept with what could be read of them.
+// unknown type are kept with what could be read of them.
 func decodeRepoDoc(raw []byte, strict bool, limit int64) (h format.Header, doc *repoDoc, err error) {
 	defer recoverFormat(&err)
 	h, buf, err := format.Decode(raw, format.FileTypeRepoInfo, limit)
@@ -108,6 +109,7 @@ func decodeRepoDoc(raw []byte, strict bool, limit int64) (h format.Header, doc *
 		return h, nil, err
 	}
 	root := fbs.GetRootAsRepo(buf, 0)
+	need(root.MissingRequired())
 	doc = &repoDoc{
 		specVersion:       root.SpecVersion(),
 		tags:              map[string]SnapshotID{},
@@ -121,6 +123,7 @@ func decodeRepoDoc(raw []byte, strict bool, limit int64) (h format.Header, doc *
 	parents := make([]int32, n)
 	for i := range n {
 		root.Snapshots(&si, i)
+		need(si.MissingRequired())
 		ds := docSnapshot{
 			id:        idFrom12(si.Id(nil)),
 			flushedAt: si.FlushedAt(),
@@ -150,6 +153,7 @@ func decodeRepoDoc(raw []byte, strict bool, limit int64) (h format.Header, doc *
 	var ref fbs.Ref
 	for i := 0; i < root.BranchesLength(); i++ {
 		root.Branches(&ref, i)
+		need(ref.MissingRequired())
 		if int(ref.SnapshotIndex()) >= n {
 			return h, nil, fmt.Errorf("%w: ref snapshot index %d out of range", ErrFormat, ref.SnapshotIndex())
 		}
@@ -157,6 +161,7 @@ func decodeRepoDoc(raw []byte, strict bool, limit int64) (h format.Header, doc *
 	}
 	for i := 0; i < root.TagsLength(); i++ {
 		root.Tags(&ref, i)
+		need(ref.MissingRequired())
 		if int(ref.SnapshotIndex()) >= n {
 			return h, nil, fmt.Errorf("%w: ref snapshot index %d out of range", ErrFormat, ref.SnapshotIndex())
 		}
@@ -165,9 +170,7 @@ func decodeRepoDoc(raw []byte, strict bool, limit int64) (h format.Header, doc *
 	for i := 0; i < root.DeletedTagsLength(); i++ {
 		doc.deletedTags = append(doc.deletedTags, string(root.DeletedTags(i)))
 	}
-	if st := root.Status(nil); st != nil {
-		doc.status = parseDocStatus(st)
-	}
+	doc.status = parseDocStatus(root.Status(nil))
 	doc.metadata = rawItems(vecLen(root.MetadataLength(), buf), root.Metadata)
 	if root.HasConfig() {
 		doc.hasConfig = true
@@ -202,11 +205,10 @@ func parseDocStatus(st *fbs.RepoStatus) docStatus {
 }
 
 func parseDocUpdate(up *fbs.Update) (docUpdate, error) {
+	need(up.MissingRequired())
 	du := docUpdate{typ: up.UpdateTypeType(), updatedAt: up.UpdatedAt(), backupPath: strPtr(up.BackupPath())}
 	var t flatbuffers.Table
-	if !up.UpdateType(&t) {
-		return du, fmt.Errorf("%w: ops log entry without payload", ErrFormat)
-	}
+	up.UpdateType(&t)
 	switch du.typ {
 	case fbs.UpdateTypeRepoInitializedUpdate, fbs.UpdateTypeConfigChangedUpdate, fbs.UpdateTypeMetadataChangedUpdate,
 		fbs.UpdateTypeGCRanUpdate, fbs.UpdateTypeExpirationRanUpdate:
@@ -228,35 +230,43 @@ func parseDocUpdate(up *fbs.Update) (docUpdate, error) {
 	case fbs.UpdateTypeTagCreatedUpdate:
 		var x fbs.TagCreatedUpdate
 		x.Init(t.Bytes, t.Pos)
+		need(x.MissingRequired())
 		du.name = string(x.Name())
 	case fbs.UpdateTypeTagDeletedUpdate:
 		var x fbs.TagDeletedUpdate
 		x.Init(t.Bytes, t.Pos)
+		need(x.MissingRequired())
 		du.name, du.prevSnap = string(x.Name()), idFrom12(x.PreviousSnapId(nil))
 	case fbs.UpdateTypeBranchCreatedUpdate:
 		var x fbs.BranchCreatedUpdate
 		x.Init(t.Bytes, t.Pos)
+		need(x.MissingRequired())
 		du.name = string(x.Name())
 	case fbs.UpdateTypeBranchDeletedUpdate:
 		var x fbs.BranchDeletedUpdate
 		x.Init(t.Bytes, t.Pos)
+		need(x.MissingRequired())
 		du.name, du.prevSnap = string(x.Name()), idFrom12(x.PreviousSnapId(nil))
 	case fbs.UpdateTypeBranchResetUpdate:
 		var x fbs.BranchResetUpdate
 		x.Init(t.Bytes, t.Pos)
+		need(x.MissingRequired())
 		du.name, du.prevSnap = string(x.Name()), idFrom12(x.PreviousSnapId(nil))
 	case fbs.UpdateTypeNewCommitUpdate:
 		var x fbs.NewCommitUpdate
 		x.Init(t.Bytes, t.Pos)
+		need(x.MissingRequired())
 		du.name, du.newSnap = string(x.Branch()), idFrom12(x.NewSnapId(nil))
 	case fbs.UpdateTypeCommitAmendedUpdate:
 		var x fbs.CommitAmendedUpdate
 		x.Init(t.Bytes, t.Pos)
+		need(x.MissingRequired())
 		du.name = string(x.Branch())
 		du.prevSnap, du.newSnap = idFrom12(x.PreviousSnapId(nil)), idFrom12(x.NewSnapId(nil))
 	case fbs.UpdateTypeNewDetachedSnapshotUpdate:
 		var x fbs.NewDetachedSnapshotUpdate
 		x.Init(t.Bytes, t.Pos)
+		need(x.MissingRequired())
 		du.newSnap = idFrom12(x.NewSnapId(nil))
 	case fbs.UpdateTypeFeatureFlagChangedUpdate:
 		var x fbs.FeatureFlagChangedUpdate
