@@ -209,7 +209,8 @@ func (s *Snapshot) info() (SnapshotInfo, error) {
 // NumNodes returns the number of arrays and groups.
 func (s *Snapshot) NumNodes() int { return s.numNodes }
 
-// Node returns the node at an absolute path (e.g. "/", "/group/array").
+// Node returns the node at an absolute path (e.g. "/", "/group/array"). Its
+// slices are read-only, as those of the nodes of Nodes are.
 func (s *Snapshot) Node(path string) (n *Node, err error) {
 	defer recoverFormat(&err)
 	path, err = normalizePath(path)
@@ -226,21 +227,28 @@ func (s *Snapshot) Node(path string) (n *Node, err error) {
 	if i < count {
 		s.root.Nodes(&ns, i)
 		if bytes.Equal(ns.Path(), key) {
-			return decodeNode(&ns)
+			d := nodeDecoder{buf: s.buf, budget: len(s.buf)}
+			return d.node(&ns)
 		}
 	}
 	return nil, fmt.Errorf("%w: %s", ErrNodeNotFound, path)
 }
 
 // Nodes returns every node, sorted by path.
+//
+// A snapshot may store once a string or a vector that several of its nodes
+// hold. Those nodes then share the slice it decodes to (see nodeDecoder):
+// treat the slices of a node as read-only, or copy them. No writer stores
+// anything but the names of dimensions that way.
 func (s *Snapshot) Nodes() (out []*Node, err error) {
 	defer recoverFormat(&err)
 	count := vecLen(s.root.NodesLength(), s.buf)
 	out = make([]*Node, 0, count)
+	d := nodeDecoder{buf: s.buf, budget: len(s.buf)}
 	var ns fbs.NodeSnapshot
 	for i := 0; i < count; i++ {
 		s.root.Nodes(&ns, i)
-		n, err := decodeNode(&ns)
+		n, err := d.node(&ns)
 		if err != nil {
 			return nil, err
 		}
@@ -249,11 +257,86 @@ func (s *Snapshot) Nodes() (out []*Node, err error) {
 	return out, nil
 }
 
-func decodeNode(ns *fbs.NodeSnapshot) (*Node, error) {
-	n := &Node{
-		Path:         string(ns.Path()),
-		ZarrMetadata: append([]byte(nil), ns.UserDataBytes()...),
+// A nodeDecoder turns the nodes of a snapshot into Nodes, in time and memory
+// that its size bounds.
+//
+// Two offsets of a flatbuffer may point at the same string or vector, so that
+// the size of a snapshot does not bound what its nodes hold: a file of 83 kB
+// in which 5,000 offsets point at one array of 5,000 manifest refs holds
+// 25,000,000 of them, a gigabyte when each node gets its own. The strings
+// and vectors of a snapshot that shares none lie side by side, and add up to
+// less than its size. So the decoder counts the bytes of those it decodes,
+// and once they exceed the size of the snapshot it remembers what each one
+// decodes to from then on, by where it starts, and decodes it once. A
+// snapshot that shares nothing pays for the count alone.
+//
+// What is remembered is handed out again, so that the nodes of a snapshot
+// that shares a vector share the slice it decoded to. A slice has no room
+// to spare, so appending to one copies it.
+//
+// Upstream writes each dimension name once per snapshot, the one sharing
+// its files have. A name decodes to a string, which cannot change.
+//
+// Strings and vectors that overlap without starting at the same place are
+// different ones here, and each of them is decoded.
+type nodeDecoder struct {
+	buf []byte
+	// budget is how many bytes of strings and vectors may still be decoded
+	// before the decoder starts to remember them.
+	budget  int
+	sharing bool
+
+	// What the strings and vectors decoded to since sharing was set, by
+	// where they start. A string is a path or a dimension name.
+	strings   map[int]string
+	userData  map[int][]byte
+	shapes    map[int][]DimensionShape
+	shapesV2  map[int][]DimensionShape
+	names     map[int][]string
+	manifests map[int][]ManifestRef
+	extents   map[int][]ChunkRange
+}
+
+// spend counts the size bytes of a string or vector that was decoded, and
+// reports whether the decoder is to remember what it decoded to.
+func (d *nodeDecoder) spend(size int) bool {
+	if d.sharing {
+		return true
 	}
+	d.budget -= size
+	d.sharing = d.budget < 0
+	return false
+}
+
+// remember keeps v as what the string or vector that starts at a position
+// decoded to. Nothing is kept for a negative position: that of a field its
+// table lacks, or of one whose decoding began before the decoder remembered.
+func remember[T any](m *map[int]T, at int, v T) {
+	if at < 0 {
+		return
+	}
+	if *m == nil {
+		*m = make(map[int]T)
+	}
+	(*m)[at] = v
+}
+
+// count guards an allocation for the n elements of size bytes each that a
+// vector claims to have: they cannot take more room than the snapshot. It
+// panics, which recoverFormat turns into an ErrFormat error.
+func (d *nodeDecoder) count(n, size int) int {
+	if n < 0 || n > len(d.buf)/size {
+		panic(fmt.Sprintf("vector length %d exceeds buffer size %d", n, len(d.buf)))
+	}
+	return n
+}
+
+func (d *nodeDecoder) node(ns *fbs.NodeSnapshot) (*Node, error) {
+	// The node is allocated before what it holds: a listing of groups was
+	// measured 8% slower the other way round.
+	n := &Node{}
+	n.Path = d.path(ns)
+	n.ZarrMetadata = d.userDataOf(ns)
 	copy(n.ID[:], ns.Id(nil).Bytes())
 	var t flatbuffers.Table
 	ns.NodeData(&t)
@@ -264,61 +347,202 @@ func decodeNode(ns *fbs.NodeSnapshot) (*Node, error) {
 		n.Type = ArrayNode
 		var a fbs.ArrayNodeData
 		a.Init(t.Bytes, t.Pos)
-		info, err := decodeArrayData(&a, n.Path)
+		shape, err := d.shape(&a, n.Path)
 		if err != nil {
 			return nil, err
 		}
-		n.Array = info
+		n.Array = &ArrayInfo{Shape: shape, DimensionNames: d.dimensionNames(&a), Manifests: d.manifestRefs(&a)}
 	default:
 		return nil, fmt.Errorf("%w: node %s has unknown type %d", ErrFormat, n.Path, ns.NodeDataType())
 	}
 	return n, nil
 }
 
-func decodeArrayData(a *fbs.ArrayNodeData, path string) (*ArrayInfo, error) {
-	info := &ArrayInfo{}
+// Each of the methods below decodes one string or vector. While the decoder
+// remembers, it first asks where that one starts, and hands out what it
+// decoded to before if it has.
+
+func (d *nodeDecoder) path(ns *fbs.NodeSnapshot) string {
+	at := -1
+	if d.sharing {
+		at = ns.PathAt()
+		if s, ok := d.strings[at]; ok {
+			return s
+		}
+	}
+	s := string(ns.Path())
+	if d.spend(len(s)) {
+		remember(&d.strings, at, s)
+	}
+	return s
+}
+
+// name decodes the name of a dimension, to "" when it has none.
+func (d *nodeDecoder) name(dn *fbs.DimensionName) string {
+	at := -1
+	if d.sharing {
+		at = dn.NameAt()
+		if s, ok := d.strings[at]; ok {
+			return s
+		}
+	}
+	s := string(dn.Name())
+	if d.spend(len(s)) {
+		remember(&d.strings, at, s)
+	}
+	return s
+}
+
+// userDataOf copies a node's user data, to nil when it is empty.
+func (d *nodeDecoder) userDataOf(ns *fbs.NodeSnapshot) []byte {
+	at := -1
+	if d.sharing {
+		at = ns.UserDataAt()
+		if v, ok := d.userData[at]; ok {
+			return v
+		}
+	}
+	b := ns.UserDataBytes()
+	var out []byte
+	if len(b) > 0 {
+		out = make([]byte, len(b))
+		copy(out, b)
+	}
+	if d.spend(len(b)) {
+		remember(&d.userData, at, out)
+	}
+	return out
+}
+
+// shape decodes an array's shape, to nil when it has no dimensions.
+func (d *nodeDecoder) shape(a *fbs.ArrayNodeData, path string) ([]DimensionShape, error) {
 	// shape_v2 is absent in v1 snapshots; the v1 shape is [] for v2 snapshots
 	// (and for scalars in v1), so branch on shape_v2's presence.
+	var out []DimensionShape
+	at := -1
 	if a.HasShapeV2() {
-		var d fbs.DimensionShapeV2
-		for i := 0; i < a.ShapeV2Length(); i++ {
-			a.ShapeV2(&d, i)
-			info.Shape = append(info.Shape, DimensionShape{ArrayLength: d.ArrayLength(), NumChunks: d.NumChunks()})
-		}
-	} else {
-		var d fbs.DimensionShape
-		for i := 0; i < a.ShapeLength(); i++ {
-			a.Shape(&d, i)
-			var nc uint64
-			switch {
-			case d.ChunkLength() == 0 && d.ArrayLength() != 0:
-				return nil, fmt.Errorf("%w: array %s has chunk_length 0", ErrFormat, path)
-			case d.ChunkLength() != 0:
-				nc = (d.ArrayLength() + d.ChunkLength() - 1) / d.ChunkLength()
+		if d.sharing {
+			at = a.ShapeV2At()
+			if v, ok := d.shapesV2[at]; ok {
+				return v, nil
 			}
-			info.Shape = append(info.Shape, DimensionShape{ArrayLength: d.ArrayLength(), NumChunks: uint32(nc)})
+		}
+		n := d.count(a.ShapeV2Length(), 4)
+		if n > 0 {
+			out = make([]DimensionShape, n)
+		}
+		var e fbs.DimensionShapeV2
+		for i := range out {
+			a.ShapeV2(&e, i)
+			out[i] = DimensionShape{ArrayLength: e.ArrayLength(), NumChunks: e.NumChunks()}
+		}
+		if d.spend(4 * n) {
+			remember(&d.shapesV2, at, out)
+		}
+		return out, nil
+	}
+	if d.sharing {
+		at = a.ShapeAt()
+		if v, ok := d.shapes[at]; ok {
+			return v, nil
 		}
 	}
-	if n := vecLen(a.DimensionNamesLength(), a.Table().Bytes); n > 0 {
-		var dn fbs.DimensionName
-		info.DimensionNames = make([]string, n)
-		for i := 0; i < n; i++ {
-			a.DimensionNames(&dn, i)
-			info.DimensionNames[i] = string(dn.Name())
+	n := d.count(a.ShapeLength(), 16)
+	if n > 0 {
+		out = make([]DimensionShape, n)
+	}
+	var e fbs.DimensionShape
+	for i := range out {
+		a.Shape(&e, i)
+		var nc uint64
+		switch {
+		case e.ChunkLength() == 0 && e.ArrayLength() != 0:
+			return nil, fmt.Errorf("%w: array %s has chunk_length 0", ErrFormat, path)
+		case e.ChunkLength() != 0:
+			nc = (e.ArrayLength() + e.ChunkLength() - 1) / e.ChunkLength()
+		}
+		out[i] = DimensionShape{ArrayLength: e.ArrayLength(), NumChunks: uint32(nc)}
+	}
+	if d.spend(16 * n) {
+		remember(&d.shapes, at, out)
+	}
+	return out, nil
+}
+
+// dimensionNames decodes an array's dimension names, to nil when it has
+// none.
+func (d *nodeDecoder) dimensionNames(a *fbs.ArrayNodeData) []string {
+	n := d.count(a.DimensionNamesLength(), 4)
+	if n == 0 {
+		return nil
+	}
+	at := -1
+	if d.sharing {
+		at = a.DimensionNamesAt()
+		if v, ok := d.names[at]; ok {
+			return v
 		}
 	}
-	var mr fbs.ManifestRef
-	var r fbs.ChunkIndexRange
-	for i := 0; i < a.ManifestsLength(); i++ {
-		a.Manifests(&mr, i)
-		ref := ManifestRef{ID: idFrom12(mr.ObjectId(nil))}
-		for j := 0; j < mr.ExtentsLength(); j++ {
-			mr.Extents(&r, j)
-			ref.Extents = append(ref.Extents, ChunkRange{From: r.From(), To: r.To()})
-		}
-		info.Manifests = append(info.Manifests, ref)
+	out := make([]string, n)
+	var e fbs.DimensionName
+	for i := range out {
+		a.DimensionNames(&e, i)
+		out[i] = d.name(&e)
 	}
-	return info, nil
+	if d.spend(4 * n) {
+		remember(&d.names, at, out)
+	}
+	return out
+}
+
+// manifestRefs decodes an array's manifest refs, to nil when it has none.
+func (d *nodeDecoder) manifestRefs(a *fbs.ArrayNodeData) []ManifestRef {
+	at := -1
+	if d.sharing {
+		at = a.ManifestsAt()
+		if v, ok := d.manifests[at]; ok {
+			return v
+		}
+	}
+	n := d.count(a.ManifestsLength(), 4)
+	var out []ManifestRef
+	if n > 0 {
+		out = make([]ManifestRef, n)
+	}
+	var e fbs.ManifestRef
+	for i := range out {
+		a.Manifests(&e, i)
+		out[i] = ManifestRef{ID: idFrom12(e.ObjectId(nil)), Extents: d.ranges(&e)}
+	}
+	if d.spend(4 * n) {
+		remember(&d.manifests, at, out)
+	}
+	return out
+}
+
+// ranges decodes the extents of a manifest ref, to nil when it has none.
+func (d *nodeDecoder) ranges(mr *fbs.ManifestRef) []ChunkRange {
+	at := -1
+	if d.sharing {
+		at = mr.ExtentsAt()
+		if v, ok := d.extents[at]; ok {
+			return v
+		}
+	}
+	n := d.count(mr.ExtentsLength(), 8)
+	var out []ChunkRange
+	if n > 0 {
+		out = make([]ChunkRange, n)
+	}
+	var e fbs.ChunkIndexRange
+	for i := range out {
+		mr.Extents(&e, i)
+		out[i] = ChunkRange{From: e.From(), To: e.To()}
+	}
+	if d.spend(8 * n) {
+		remember(&d.extents, at, out)
+	}
+	return out
 }
 
 // normalizePath turns "a/b", "/a/b/" or "" into the canonical "/a/b" or "/".

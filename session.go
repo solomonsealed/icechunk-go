@@ -61,7 +61,8 @@ func (s *Session) Repository() *Repository { return s.repo }
 // Node returns the array or group at path ("/", "/a/b" or "a/b").
 func (s *Session) Node(path string) (*Node, error) { return s.node(path) }
 
-// Nodes returns all arrays and groups, sorted by path.
+// Nodes returns all arrays and groups, sorted by path. Nodes may share the
+// slices they hold (see Snapshot.Nodes): treat them as read-only.
 func (s *Session) Nodes() ([]*Node, error) { return s.nodes() }
 
 func (s *Session) arrayNode(path string) (*Node, error) {

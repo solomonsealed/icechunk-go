@@ -286,7 +286,7 @@ func sharedNodes(t *testing.T, groups, refs, shared int) (buf []byte, tables int
 // snapshot up after 50,000,000 tables; the walk does too, having visited as
 // many, and reads a snapshot that has exactly that number of them.
 func TestSharedTables(t *testing.T) {
-	// A few shared tables are read, each as many times as it is pointed at.
+	// A shared table is a node as many times as it is pointed at.
 	buf, _ := sharedNodes(t, 10, 3, 4)
 	s, err := parseSnapshot(stored(t, format.FileTypeSnapshot, writeSpecVersion, buf), 0)
 	if err != nil {

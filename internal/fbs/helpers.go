@@ -1,5 +1,7 @@
 package fbs
 
+import flatbuffers "github.com/google/flatbuffers/go"
+
 // The upstream schema declares object ids as fixed-size byte arrays, which the
 // flatc Go backend cannot generate. gen.sh rewrites them into N single-byte
 // fields with the identical layout; these helpers expose the raw bytes.
@@ -35,3 +37,45 @@ func (rcv *Repo) HasDisabledFeatureFlags() bool { return rcv._tab.Offset(26) != 
 
 // HasPrunedAncestorTxLogs reports whether SnapshotInfo.pruned_ancestor_tx_logs is present.
 func (rcv *SnapshotInfo) HasPrunedAncestorTxLogs() bool { return rcv._tab.Offset(14) != 0 }
+
+// Where the strings and vectors of a snapshot's nodes start. Two offsets of
+// a flatbuffer may point at the same string or vector, and the generated
+// accessors do not say whether they do; a reader that decodes each of them
+// once needs to know. Each of these returns the position of the length that
+// precedes the elements, or -1 when the table lacks the field (vtable slots
+// from the generated accessors).
+
+// PathAt returns where NodeSnapshot.path starts.
+func (rcv *NodeSnapshot) PathAt() int { return startOf(&rcv._tab, 6) }
+
+// UserDataAt returns where NodeSnapshot.user_data starts.
+func (rcv *NodeSnapshot) UserDataAt() int { return startOf(&rcv._tab, 8) }
+
+// ShapeAt returns where ArrayNodeData.shape starts.
+func (rcv *ArrayNodeData) ShapeAt() int { return startOf(&rcv._tab, 4) }
+
+// DimensionNamesAt returns where ArrayNodeData.dimension_names starts.
+func (rcv *ArrayNodeData) DimensionNamesAt() int { return startOf(&rcv._tab, 6) }
+
+// ManifestsAt returns where ArrayNodeData.manifests starts.
+func (rcv *ArrayNodeData) ManifestsAt() int { return startOf(&rcv._tab, 8) }
+
+// ShapeV2At returns where ArrayNodeData.shape_v2 starts.
+func (rcv *ArrayNodeData) ShapeV2At() int { return startOf(&rcv._tab, 10) }
+
+// ExtentsAt returns where ManifestRef.extents starts.
+func (rcv *ManifestRef) ExtentsAt() int { return startOf(&rcv._tab, 6) }
+
+// NameAt returns where DimensionName.name starts.
+func (rcv *DimensionName) NameAt() int { return startOf(&rcv._tab, 4) }
+
+// startOf follows the offset in a table's slot as the accessors do, in the
+// 32 bits of an offset. Where an int has 32 bits a position past 2 GiB comes
+// out negative; no buffer holds it, so that the accessors refuse to read it.
+func startOf(t *flatbuffers.Table, slot flatbuffers.VOffsetT) int {
+	o := flatbuffers.UOffsetT(t.Offset(slot))
+	if o == 0 {
+		return -1
+	}
+	return int(t.Indirect(o + t.Pos))
+}
