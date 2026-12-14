@@ -247,12 +247,16 @@ icechunk-go tag    ./repo v1 main
   are not checked. Nor is the apparent size of a file bounded, which the
   verifier bounds at 4 GiB: offsets may point at the same string or vector,
   or at ones that overlap, so that a file can hold far more than its size.
-  The nodes of a snapshot are decoded with each string and vector decoded
-  once, however many offsets point at it; the nodes of such a snapshot share
-  the slices they hold. Vectors that overlap without starting at the same
-  place are each decoded, and the other files are decoded once for each
-  offset: a crafted snapshot of 139 kB still lists as 1.2 GiB of nodes, and
-  a crafted repo info file of 28 kB takes 1.2 GiB to open.
+  The nodes and the metadata of a snapshot, and the repo info file, are
+  decoded with each string and vector decoded once, however many offsets
+  point at it; what such a file decodes to shares the slices it holds, and
+  its snapshots the maps of their metadata. Strings and vectors that overlap
+  without starting at the same place are each decoded, and manifests and
+  transaction logs are decoded once for each offset: a crafted snapshot of
+  139 kB still lists as 1.2 GiB of nodes, and a crafted repo info file of
+  5 kB still takes 1.2 GiB to open. What is decoded once is still written
+  once for each offset: rewriting a crafted repo info file of 18 kB takes
+  1.8 GiB, and one that would come to more than 2 GiB panics.
 - As upstream's store addresses only the `default` chunk key encoding with
   separator `/`, arrays with other encodings (zarr-go's `v2` and `template`
   included) are created, but writes through `zarr.Array` to them fail, as
@@ -326,7 +330,10 @@ open an issue, which is worth doing for anything long-lived.
   a snapshot must decode to what the generated accessors read one node at a
   time, in every fixture as it is, with all the offsets of each kind
   pointing at one string, vector or table, and corrupted at random, and in
-  memory proportional to the snapshot whatever its offsets share.
+  memory proportional to the snapshot whatever its offsets share. So must
+  the metadata of a snapshot and the repo info file, against the decoder
+  they had before: what readers get, the document a writer rewrites and
+  the file it writes back.
 - `testdata/check_http.py` compares zarr-python reading through the HTTP
   service (native or the Worker) with icechunk-python reading the repository
   directly.

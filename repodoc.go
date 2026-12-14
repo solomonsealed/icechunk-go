@@ -17,6 +17,11 @@ import (
 // versions of it. Fields the writer does not interpret (metadata values,
 // config, extra) are carried as raw bytes so that rewriting never changes
 // them, and every update type of the ops log round-trips.
+//
+// The metadata, the metadata values and the pruned ids of its snapshots are
+// read-only: two snapshots of a file that stores one of these once share the
+// slice (see repoDecoder). The writer replaces them and never changes one in
+// place.
 type repoDoc struct {
 	specVersion       uint8
 	tags              map[string]SnapshotID
@@ -74,17 +79,6 @@ type docUpdate struct {
 
 const defaultUpdatesPerRepoFile = 1000
 
-func rawItems(n int, get func(*fbs.MetadataItem, int) bool) []rawMetadataItem {
-	out := make([]rawMetadataItem, n)
-	var it fbs.MetadataItem
-	for i := range out {
-		get(&it, i)
-		need(it.MissingRequired())
-		out[i] = rawMetadataItem{name: string(it.Name()), value: append([]byte(nil), it.ValueBytes()...)}
-	}
-	return out
-}
-
 func strPtr(b []byte) *string {
 	if b == nil {
 		return nil
@@ -96,18 +90,46 @@ func strPtr(b []byte) *string {
 // parseRepoDoc decodes a complete repo info file to rewrite it, refusing ops
 // log entries it could not write back.
 func parseRepoDoc(raw []byte, limit int64) (*repoDoc, error) {
-	_, doc, err := decodeRepoDoc(raw, true, limit)
+	_, doc, _, err := decodeRepoDoc(raw, true, limit)
 	return doc, err
 }
 
+// A repoDecoder decodes a repo info file. Like the metadataDecoder it is
+// built on, it decodes once what several offsets of the file point at: the
+// snapshots that two offsets list as one share their message, metadata and
+// pruned ids, and so do those of two snapshots that store one of these once.
+type repoDecoder struct {
+	metadataDecoder
+	pruned map[int][]SnapshotID
+}
+
+// repoNames is how many names of metadata items the decoder of a repo info
+// file remembers from the start: more than the snapshots of a repository
+// have between them, and few enough to cost a file that shares none little.
+const repoNames = 1024
+
+func newRepoDecoder(buf []byte) *repoDecoder {
+	return &repoDecoder{metadataDecoder: newMetadataDecoder(buf, repoNames)}
+}
+
 // decodeRepoDoc decodes a repo info file. Unless strict, ops log entries of
-// unknown type are kept with what could be read of them.
-func decodeRepoDoc(raw []byte, strict bool, limit int64) (h format.Header, doc *repoDoc, err error) {
+// unknown type are kept with what could be read of them. It returns the
+// decoder too, which turns the document into what readers get.
+func decodeRepoDoc(raw []byte, strict bool, limit int64) (h format.Header, doc *repoDoc, d *repoDecoder, err error) {
 	defer recoverFormat(&err)
 	h, buf, err := format.Decode(raw, format.FileTypeRepoInfo, limit)
 	if err != nil {
-		return h, nil, err
+		return h, nil, nil, err
 	}
+	d = newRepoDecoder(buf)
+	doc, err = d.doc(strict)
+	return h, doc, d, err
+}
+
+// doc decodes the file, as decodeRepoDoc says.
+func (d *repoDecoder) doc(strict bool) (doc *repoDoc, err error) {
+	defer recoverFormat(&err)
+	buf := d.buf
 	root := fbs.GetRootAsRepo(buf, 0)
 	need(root.MissingRequired())
 	doc = &repoDoc{
@@ -124,27 +146,19 @@ func decodeRepoDoc(raw []byte, strict bool, limit int64) (h format.Header, doc *
 	for i := range n {
 		root.Snapshots(&si, i)
 		need(si.MissingRequired())
-		ds := docSnapshot{
+		doc.snapshots[i] = docSnapshot{
 			id:        idFrom12(si.Id(nil)),
 			flushedAt: si.FlushedAt(),
-			message:   string(si.Message()),
-			metadata:  rawItems(vecLen(si.MetadataLength(), buf), si.Metadata),
+			message:   d.text(si.Message(), si.MessageAt),
+			metadata:  d.items(si.MetadataLength(), si.Metadata, si.MetadataAt),
+			pruned:    d.prunedOf(&si),
 		}
-		if pn := si.PrunedAncestorTxLogsLength(); si.HasPrunedAncestorTxLogs() {
-			ds.pruned = make([]SnapshotID, vecLen(pn, buf))
-			var o fbs.ObjectId12
-			for j := range ds.pruned {
-				si.PrunedAncestorTxLogs(&o, j)
-				ds.pruned[j] = idFrom12(&o)
-			}
-		}
-		doc.snapshots[i] = ds
 		parents[i] = si.ParentOffset()
 	}
 	for i, p := range parents {
 		if p >= 0 {
 			if int(p) >= n {
-				return h, nil, fmt.Errorf("%w: snapshot parent index %d out of range", ErrFormat, p)
+				return nil, fmt.Errorf("%w: snapshot parent index %d out of range", ErrFormat, p)
 			}
 			pid := doc.snapshots[p].id
 			doc.snapshots[i].parent = &pid
@@ -155,23 +169,23 @@ func decodeRepoDoc(raw []byte, strict bool, limit int64) (h format.Header, doc *
 		root.Branches(&ref, i)
 		need(ref.MissingRequired())
 		if int(ref.SnapshotIndex()) >= n {
-			return h, nil, fmt.Errorf("%w: ref snapshot index %d out of range", ErrFormat, ref.SnapshotIndex())
+			return nil, fmt.Errorf("%w: ref snapshot index %d out of range", ErrFormat, ref.SnapshotIndex())
 		}
-		doc.branches[string(ref.Name())] = doc.snapshots[ref.SnapshotIndex()].id
+		doc.branches[d.text(ref.Name(), ref.NameAt)] = doc.snapshots[ref.SnapshotIndex()].id
 	}
 	for i := 0; i < root.TagsLength(); i++ {
 		root.Tags(&ref, i)
 		need(ref.MissingRequired())
 		if int(ref.SnapshotIndex()) >= n {
-			return h, nil, fmt.Errorf("%w: ref snapshot index %d out of range", ErrFormat, ref.SnapshotIndex())
+			return nil, fmt.Errorf("%w: ref snapshot index %d out of range", ErrFormat, ref.SnapshotIndex())
 		}
-		doc.tags[string(ref.Name())] = doc.snapshots[ref.SnapshotIndex()].id
+		doc.tags[d.text(ref.Name(), ref.NameAt)] = doc.snapshots[ref.SnapshotIndex()].id
 	}
 	for i := 0; i < root.DeletedTagsLength(); i++ {
-		doc.deletedTags = append(doc.deletedTags, string(root.DeletedTags(i)))
+		doc.deletedTags = append(doc.deletedTags, d.text(root.DeletedTags(i), func() int { return root.DeletedTagAt(i) }))
 	}
-	doc.status = parseDocStatus(root.Status(nil))
-	doc.metadata = rawItems(vecLen(root.MetadataLength(), buf), root.Metadata)
+	doc.status = d.status(root.Status(nil))
+	doc.metadata = d.items(root.MetadataLength(), root.Metadata, root.MetadataAt)
 	if root.HasConfig() {
 		doc.hasConfig = true
 		doc.config = append([]byte{}, root.ConfigBytes()...)
@@ -189,24 +203,57 @@ func decodeRepoDoc(raw []byte, strict bool, limit int64) (h format.Header, doc *
 		}
 	}
 	var up fbs.Update
-	for i := 0; i < vecLen(root.LatestUpdatesLength(), buf); i++ {
+	updates := vecLen(root.LatestUpdatesLength(), buf)
+	if updates > 0 {
+		// At its length, not grown: the ops log is a fixed cost of every file.
+		doc.updates = make([]docUpdate, 0, updates)
+	}
+	for i := 0; i < updates; i++ {
 		root.LatestUpdates(&up, i)
-		du, err := parseDocUpdate(&up)
+		du, err := d.update(&up)
 		if err != nil && strict {
-			return h, nil, err
+			return nil, err
 		}
 		doc.updates = append(doc.updates, du)
 	}
-	return h, doc, nil
+	return doc, nil
 }
 
-func parseDocStatus(st *fbs.RepoStatus) docStatus {
-	return docStatus{availability: st.Availability(), setAt: st.SetAt(), reason: strPtr(st.LimitedAvailabilityReason())}
+// prunedOf decodes the pruned ids of a snapshot, nil when it records none.
+func (d *repoDecoder) prunedOf(si *fbs.SnapshotInfo) []SnapshotID {
+	if !si.HasPrunedAncestorTxLogs() {
+		return nil
+	}
+	at := -1
+	if d.sharing {
+		at = si.PrunedAncestorTxLogsAt()
+		if ids, ok := d.pruned[at]; ok {
+			return ids
+		}
+	}
+	ids := make([]SnapshotID, vecLen(si.PrunedAncestorTxLogsLength(), d.buf))
+	var o fbs.ObjectId12
+	for j := range ids {
+		si.PrunedAncestorTxLogs(&o, j)
+		ids[j] = idFrom12(&o)
+	}
+	if d.spend(12 * len(ids)) {
+		remember(&d.pruned, at, ids)
+	}
+	return ids
 }
 
-func parseDocUpdate(up *fbs.Update) (docUpdate, error) {
+func (d *repoDecoder) status(st *fbs.RepoStatus) docStatus {
+	return docStatus{
+		availability: st.Availability(),
+		setAt:        st.SetAt(),
+		reason:       d.optional(st.LimitedAvailabilityReason(), st.LimitedAvailabilityReasonAt),
+	}
+}
+
+func (d *repoDecoder) update(up *fbs.Update) (docUpdate, error) {
 	need(up.MissingRequired())
-	du := docUpdate{typ: up.UpdateTypeType(), updatedAt: up.UpdatedAt(), backupPath: strPtr(up.BackupPath())}
+	du := docUpdate{typ: up.UpdateTypeType(), updatedAt: up.UpdatedAt(), backupPath: d.optional(up.BackupPath(), up.BackupPathAt)}
 	var t flatbuffers.Table
 	up.UpdateType(&t)
 	switch du.typ {
@@ -226,42 +273,42 @@ func parseDocUpdate(up *fbs.Update) (docUpdate, error) {
 			// rewriting it would invent a status.
 			return du, fmt.Errorf("%w: ops log status change without a status", ErrFormat)
 		}
-		du.status = parseDocStatus(st)
+		du.status = d.status(st)
 	case fbs.UpdateTypeTagCreatedUpdate:
 		var x fbs.TagCreatedUpdate
 		x.Init(t.Bytes, t.Pos)
 		need(x.MissingRequired())
-		du.name = string(x.Name())
+		du.name = d.text(x.Name(), x.NameAt)
 	case fbs.UpdateTypeTagDeletedUpdate:
 		var x fbs.TagDeletedUpdate
 		x.Init(t.Bytes, t.Pos)
 		need(x.MissingRequired())
-		du.name, du.prevSnap = string(x.Name()), idFrom12(x.PreviousSnapId(nil))
+		du.name, du.prevSnap = d.text(x.Name(), x.NameAt), idFrom12(x.PreviousSnapId(nil))
 	case fbs.UpdateTypeBranchCreatedUpdate:
 		var x fbs.BranchCreatedUpdate
 		x.Init(t.Bytes, t.Pos)
 		need(x.MissingRequired())
-		du.name = string(x.Name())
+		du.name = d.text(x.Name(), x.NameAt)
 	case fbs.UpdateTypeBranchDeletedUpdate:
 		var x fbs.BranchDeletedUpdate
 		x.Init(t.Bytes, t.Pos)
 		need(x.MissingRequired())
-		du.name, du.prevSnap = string(x.Name()), idFrom12(x.PreviousSnapId(nil))
+		du.name, du.prevSnap = d.text(x.Name(), x.NameAt), idFrom12(x.PreviousSnapId(nil))
 	case fbs.UpdateTypeBranchResetUpdate:
 		var x fbs.BranchResetUpdate
 		x.Init(t.Bytes, t.Pos)
 		need(x.MissingRequired())
-		du.name, du.prevSnap = string(x.Name()), idFrom12(x.PreviousSnapId(nil))
+		du.name, du.prevSnap = d.text(x.Name(), x.NameAt), idFrom12(x.PreviousSnapId(nil))
 	case fbs.UpdateTypeNewCommitUpdate:
 		var x fbs.NewCommitUpdate
 		x.Init(t.Bytes, t.Pos)
 		need(x.MissingRequired())
-		du.name, du.newSnap = string(x.Branch()), idFrom12(x.NewSnapId(nil))
+		du.name, du.newSnap = d.text(x.Branch(), x.BranchAt), idFrom12(x.NewSnapId(nil))
 	case fbs.UpdateTypeCommitAmendedUpdate:
 		var x fbs.CommitAmendedUpdate
 		x.Init(t.Bytes, t.Pos)
 		need(x.MissingRequired())
-		du.name = string(x.Branch())
+		du.name = d.text(x.Branch(), x.BranchAt)
 		du.prevSnap, du.newSnap = idFrom12(x.PreviousSnapId(nil)), idFrom12(x.NewSnapId(nil))
 	case fbs.UpdateTypeNewDetachedSnapshotUpdate:
 		var x fbs.NewDetachedSnapshotUpdate
