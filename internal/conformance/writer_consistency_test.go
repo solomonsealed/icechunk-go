@@ -5,7 +5,8 @@ package conformance
 // testdata/writer/scenarios.json lists scenarios: sequences of steps such as
 // opening sessions, creating groups and arrays, writing regions, deleting
 // chunks and nodes, rewriting zarr.json, setting virtual refs, committing
-// (with and without rebase) and changing branches and tags. Both writers run
+// (with and without rebase), changing branches and tags, changing the
+// manifest splitting rules and rewriting manifests. Both writers run
 // the same steps; each run is reduced to a canonical description that leaves
 // out what legitimately differs between writers (object ids, timestamps,
 // compressor output) and must match, as must every step's outcome.
@@ -61,6 +62,9 @@ type scenario struct {
 	// the repository with (the Go writer cannot set config); the
 	// repository is kept in testdata/writer/initial/<name>.
 	Config map[string]any `json:"config"`
+	// Splitting, when set, holds the manifest splitting rules (split_sizes
+	// as upstream serializes them) both writers create the repository with.
+	Splitting json.RawMessage `json:"splitting"`
 	// Status, when set, is the repository status icechunk-python gives the
 	// repository (the Go writer cannot set status), kept the same way.
 	Status map[string]any `json:"status"`
@@ -76,7 +80,8 @@ type scenario struct {
 }
 
 // hasInitial reports whether a scenario starts from the repository
-// icechunk-python recorded in testdata/writer/initial/<name>.
+// icechunk-python recorded in testdata/writer/initial/<name>. Splitting
+// rules alone do not need it: the Go writer creates a repository with them.
 func (sc scenario) hasInitial() bool {
 	return sc.Config != nil || sc.Status != nil || len(sc.Setup) > 0 || len(sc.DisabledFlags) > 0
 }
@@ -107,6 +112,7 @@ type step struct {
 	Length       uint64          `json:"length"`
 	ETag         string          `json:"etag"`
 	LastModified string          `json:"last_modified"`
+	Rules        json.RawMessage `json:"rules"`
 }
 
 type arraySpecJSON struct {
@@ -286,6 +292,15 @@ func (r *goRunner) do(ctx context.Context, st step) error {
 		return r.repo.DeleteBranch(ctx, st.Name)
 	case "delete_tag":
 		return r.repo.DeleteTag(ctx, st.Name)
+	case "set_splitting":
+		rules, err := splitRules(st.Rules)
+		if err != nil {
+			return err
+		}
+		return r.repo.SetManifestSplitting(ctx, rules)
+	case "rewrite_manifests":
+		_, err := r.repo.RewriteManifests(ctx, st.Branch, st.Message, &icechunk.CommitOptions{Metadata: st.Metadata})
+		return err
 	}
 
 	s := r.sessions[st.Session]
@@ -373,6 +388,75 @@ func (r *goRunner) do(ctx context.Context, st step) error {
 		return s.DeleteNode(ctx, path)
 	}
 	return fmt.Errorf("scenario error: unknown op %q", st.Op)
+}
+
+// splitRules converts split_sizes, as upstream serializes them, to split
+// rules.
+func splitRules(raw json.RawMessage) ([]icechunk.SplitRule, error) {
+	var sizes [][]any
+	if err := decodeJSON(raw, &sizes); err != nil {
+		return nil, err
+	}
+	rules := make([]icechunk.SplitRule, len(sizes))
+	for i, pair := range sizes {
+		if len(pair) != 2 {
+			return nil, fmt.Errorf("scenario error: split rule %v", pair)
+		}
+		rules[i].Arrays = arrayCondition(pair[0])
+		dims, _ := pair[1].([]any)
+		for _, d := range dims {
+			m, _ := d.(map[string]any)
+			n, err := m["num_chunks"].(json.Number).Int64()
+			if err != nil {
+				return nil, err
+			}
+			rules[i].Dims = append(rules[i].Dims, icechunk.DimSplit{Dim: dimCondition(m["condition"]), NumChunks: uint32(n)})
+		}
+	}
+	return rules, nil
+}
+
+func arrayCondition(c any) icechunk.ArrayCondition {
+	m, _ := c.(map[string]any)
+	for op, arg := range m {
+		spec, _ := arg.(map[string]any)
+		regex, _ := spec["regex"].(string)
+		var subs []icechunk.ArrayCondition
+		if list, ok := arg.([]any); ok {
+			for _, sub := range list {
+				subs = append(subs, arrayCondition(sub))
+			}
+		}
+		switch op {
+		case "path_matches":
+			return icechunk.PathMatches(regex)
+		case "name_matches":
+			return icechunk.NameMatches(regex)
+		case "and":
+			return icechunk.And(subs...)
+		case "or":
+			return icechunk.Or(subs...)
+		}
+	}
+	if c == "any_array" {
+		return icechunk.AnyArray()
+	}
+	return icechunk.ArrayCondition{}
+}
+
+func dimCondition(c any) icechunk.DimCondition {
+	m, _ := c.(map[string]any)
+	if axis, ok := m["Axis"].(json.Number); ok {
+		i, _ := axis.Int64()
+		return icechunk.Axis(int(i))
+	}
+	if name, ok := m["DimensionName"].(string); ok {
+		return icechunk.DimensionName(name)
+	}
+	if c == "Any" {
+		return icechunk.AnyDim()
+	}
+	return icechunk.DimCondition{}
 }
 
 // goArraySpec converts a scenario array spec, whose fill value is JSON as
@@ -789,8 +873,18 @@ func canonicalOf(ctx context.Context, dir string) (map[string]any, error) {
 			"enabled": flagIDs(info.EnabledFeatureFlags), "disabled": flagIDs(info.DisabledFeatureFlags),
 		},
 		"config":    configEntry(cfg),
+		"splitting": splittingEntry(cfg),
 		"snapshots": snapshots,
 	}, nil
+}
+
+// splittingEntry is the split_sizes of a stored config, as upstream
+// serializes them; nil when unset.
+func splittingEntry(cfg any) any {
+	m, _ := cfg.(map[string]any)
+	manifest, _ := m["manifest"].(map[string]any)
+	splitting, _ := manifest["splitting"].(map[string]any)
+	return splitting["split_sizes"]
 }
 
 // flagIDs lists feature flag ids as the canonical description does.
@@ -1013,9 +1107,9 @@ func runGo(t *testing.T, name string, sc scenario, dir string, steps []step, wri
 	return outcomes, errs
 }
 
-// createRepo creates a scenario's repository with the Go writer, or, for a
-// scenario with a config, status or disabled feature flags, copies the
-// repository icechunk-python created with them.
+// createRepo creates a scenario's repository with the Go writer, with its
+// splitting rules, or, for a scenario with a config, status or disabled
+// feature flags, copies the repository icechunk-python created with them.
 func createRepo(t *testing.T, name string, sc scenario, dir string) {
 	t.Helper()
 	if sc.hasInitial() {
@@ -1024,7 +1118,15 @@ func createRepo(t *testing.T, name string, sc scenario, dir string) {
 		}
 		return
 	}
-	if _, err := icechunk.Create(context.Background(), storage.NewLocal(dir), nil); err != nil {
+	var cfg *icechunk.RepositoryConfig
+	if sc.Splitting != nil {
+		rules, err := splitRules(sc.Splitting)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg = &icechunk.RepositoryConfig{ManifestSplitting: rules}
+	}
+	if _, err := icechunk.CreateWithConfig(context.Background(), storage.NewLocal(dir), nil, cfg); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -1209,8 +1311,8 @@ func TestWriterScenariosLive(t *testing.T) {
 					createRepo(t, name, scenarios[name], dir)
 				} else {
 					sc := scenarios[name]
-					d.call(t, map[string]any{"cmd": "create", "repo": dir, "config": sc.Config, "status": sc.Status,
-						"setup": sc.Setup, "disabled_flags": sc.DisabledFlags})
+					d.call(t, map[string]any{"cmd": "create", "repo": dir, "config": sc.Config, "splitting": sc.Splitting,
+						"status": sc.Status, "setup": sc.Setup, "disabled_flags": sc.DisabledFlags})
 				}
 				runners := map[string]runner{"go": newGoRunner(t, dir), "http": newHTTPRunner(t, dir)}
 				outcomes, errs := make([]string, len(steps)), make([]error, len(steps))

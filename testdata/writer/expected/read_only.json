@@ -50,6 +50,7 @@
     "nodes": {}
    }
   },
+  "splitting": null,
   "status": "read-only",
   "tags": {},
   "updates": [

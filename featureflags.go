@@ -9,10 +9,9 @@ import (
 // upstream's ids (icechunk/src/feature_flags.rs) for the operations this
 // module has: create_tag and delete_tag since icechunk 2.0, the others since
 // 2.4.0. The flags of operations it lacks (amend, move_node,
-// garbage_collection, expiration, update_config,
-// update_repository_metadata, rewrite_manifests) have nothing to guard here,
-// nor does set_default_commit_metadata: sessions have no default commit
-// metadata.
+// garbage_collection, expiration, update_repository_metadata) have nothing
+// to guard here, nor does set_default_commit_metadata: sessions have no
+// default commit metadata.
 const (
 	featureCommit              uint16 = 1
 	featureCreateTag           uint16 = 4
@@ -26,6 +25,8 @@ const (
 	featureCreateBranch        uint16 = 12
 	featureDeleteBranch        uint16 = 13
 	featureResetBranch         uint16 = 14
+	featureUpdateConfig        uint16 = 18
+	featureRewriteManifests    uint16 = 21
 )
 
 var featureFlagNames = map[uint16]string{
@@ -41,6 +42,8 @@ var featureFlagNames = map[uint16]string{
 	featureCreateBranch:        "create_branch",
 	featureDeleteBranch:        "delete_branch",
 	featureResetBranch:         "reset_branch",
+	featureUpdateConfig:        "update_config",
+	featureRewriteManifests:    "rewrite_manifests",
 }
 
 // FeatureDisabledError reports an operation that the repository has switched

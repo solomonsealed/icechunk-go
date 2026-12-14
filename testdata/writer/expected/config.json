@@ -3642,6 +3642,27 @@
     }
    }
   },
+  "splitting": [
+   [
+    {
+     "path_matches": {
+      "regex": "split/.*"
+     }
+    },
+    [
+     {
+      "condition": {
+       "Axis": 0
+      },
+      "num_chunks": 2
+     },
+     {
+      "condition": "Any",
+      "num_chunks": 3
+     }
+    ]
+   ]
+  ],
   "status": "online",
   "tags": {
    "t1": "c2 second half"

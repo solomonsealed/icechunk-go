@@ -2,7 +2,6 @@ package icechunk
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -516,41 +515,5 @@ func TestListPrefixNamesANode(t *testing.T) {
 	}
 	if _, err := s.Store().ListPrefix(ctx, "ord"); !errors.Is(err, ErrNodeNotFound) {
 		t.Errorf("ListPrefix(ord): %v, want ErrNodeNotFound", err)
-	}
-}
-
-// splitSizes reads upstream's manifest.splitting config: the first matching
-// array condition applies, and in it the first condition matching each
-// dimension. The config is the one upstream stored for these rules (checked
-// against icechunk-python: /first splits by 2 chunks, /second by 4).
-func TestSplitSizes(t *testing.T) {
-	var cfg map[string]any
-	raw := `{"manifest": {"splitting": {"split_sizes": [
-		[{"or": [{"name_matches": {"regex": "^zz$"}}, {"and": [{"path_matches": {"regex": "first"}}, "any_array"]}]},
-		 [{"condition": "Any", "num_chunks": 2}, {"condition": {"Axis": 0}, "num_chunks": 3}]],
-		[{"path_matches": {"regex": ".*"}},
-		 [{"condition": {"Axis": 0}, "num_chunks": 4}, {"condition": {"DimensionName": "x"}, "num_chunks": 5}]]]}}}`
-	if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
-		t.Fatal(err)
-	}
-	r := &Repository{info: &RepoInfo{Config: cfg}}
-	node := func(path string, dims ...string) *Node {
-		a := &ArrayInfo{DimensionNames: dims}
-		for range dims {
-			a.Shape = append(a.Shape, DimensionShape{ArrayLength: 9, NumChunks: 9})
-		}
-		return &Node{Path: path, Type: ArrayNode, Array: a}
-	}
-	for _, c := range []struct {
-		n    *Node
-		want []uint32
-	}{
-		{node("/first", ""), []uint32{2}},
-		{node("/second", "", "x", "y"), []uint32{4, 5, 0}},
-		{node("/zz", "", ""), []uint32{2, 2}},
-	} {
-		if got := r.splitSizes(c.n); !slices.Equal(got, c.want) {
-			t.Errorf("splitSizes(%s) = %v, want %v", c.n.Path, got, c.want)
-		}
 	}
 }
