@@ -1,0 +1,93 @@
+{
+ "_meta": {
+  "icechunk": "2.4.1",
+  "numpy": "2.5.4",
+  "zarr": "3.4.1"
+ },
+ "canonical": {
+  "ancestry": {
+   "branch:main": [
+    "Repository initialized"
+   ]
+  },
+  "branches": {
+   "main": "Repository initialized"
+  },
+  "commits": {
+   "Repository initialized": {
+    "metadata": {
+     "__icechunk": {
+      "is_root": true
+     }
+    },
+    "parent": null
+   }
+  },
+  "config": {
+   "compression.level": null,
+   "get_partial_values_concurrency": null,
+   "inline_chunk_threshold_bytes": null,
+   "manifest.splitting": true,
+   "manifest.virtual_chunk_location_compression.min_num_chunks": null,
+   "num_updates_per_repo_info_file": null,
+   "virtual_chunk_containers": {}
+  },
+  "deleted_tags": [],
+  "diffs": {},
+  "feature_flags": {
+   "disabled": [],
+   "enabled": []
+  },
+  "ops_log": [
+   [
+    "RepoStatusChanged",
+    null,
+    null,
+    null
+   ],
+   [
+    "RepoInitialized",
+    null,
+    null,
+    null
+   ]
+  ],
+  "snapshots": {
+   "Repository initialized": {
+    "keys": [],
+    "nodes": {}
+   }
+  },
+  "splitting": [
+   [
+    "any_array",
+    [
+     {
+      "condition": "Any",
+      "num_chunks": 2
+     }
+    ]
+   ]
+  ],
+  "status": "read-only",
+  "tags": {},
+  "updates": [
+   [
+    "RepoStatusChanged",
+    null,
+    null,
+    null
+   ],
+   [
+    "RepoInitialized",
+    null,
+    null,
+    null
+   ]
+  ]
+ },
+ "outcomes": [
+  "error:read_only",
+  "error:read_only"
+ ]
+}

@@ -42,6 +42,8 @@ const maxFlexDepth = 128
 
 type flexReader struct {
 	buf []byte
+	// describe makes value return FlexTypes' description.
+	describe bool
 }
 
 type flexRef struct {
@@ -53,10 +55,48 @@ type flexRef struct {
 
 // DecodeFlexBuffer decodes a complete FlexBuffer.
 func DecodeFlexBuffer(buf []byte) (any, error) {
+	return (&flexReader{buf: buf}).root()
+}
+
+// FlexTypes decodes a complete FlexBuffer as DecodeFlexBuffer does, and
+// gives the type each value is stored as along with it, but not its byte
+// width: a scalar becomes "<type> <value>" (such as "UInt 64", "String x" or
+// "Null"), and a typed vector a map from its type to its elements. Tests
+// compare encodings with upstream's this way.
+func FlexTypes(buf []byte) (any, error) {
+	return (&flexReader{buf: buf, describe: true}).root()
+}
+
+var flexTypeNames = map[int]string{
+	fbtNull: "Null", fbtInt: "Int", fbtUint: "UInt", fbtFloat: "Float", fbtKey: "Key", fbtString: "String",
+	fbtIndirectInt: "IndirectInt", fbtIndirectUint: "IndirectUInt", fbtIndirectFloat: "IndirectFloat",
+	fbtBlob: "Blob", fbtBool: "Bool", fbtVectorBool: "VectorBool",
+	fbtVectorInt: "VectorInt", fbtVectorUint: "VectorUInt", fbtVectorFloat: "VectorFloat", fbtVectorKey: "VectorKey",
+	fbtVectorStringDp: "VectorString", fbtVectorInt2: "VectorInt2", fbtVectorInt2 + 1: "VectorUInt2",
+	fbtVectorInt2 + 2: "VectorFloat2", fbtVectorInt2 + 3: "VectorInt3", fbtVectorInt2 + 4: "VectorUInt3",
+	fbtVectorInt2 + 5: "VectorFloat3", fbtVectorInt2 + 6: "VectorInt4", fbtVectorInt2 + 7: "VectorUInt4",
+	fbtVectorFloat4: "VectorFloat4",
+}
+
+// described is what FlexTypes gives for a value of type typ.
+func described(typ int, v any) any {
+	switch typ {
+	case fbtNull:
+		return "Null"
+	case fbtMap, fbtVector:
+		return v
+	}
+	if typ >= fbtVectorInt && typ <= fbtVectorFloat4 || typ == fbtVectorBool {
+		return map[string]any{flexTypeNames[typ]: v}
+	}
+	return fmt.Sprintf("%s %v", flexTypeNames[typ], v)
+}
+
+func (r *flexReader) root() (any, error) {
+	buf := r.buf
 	if len(buf) < 3 {
 		return nil, fmt.Errorf("%w: flexbuffer too short", ErrFormat)
 	}
-	r := &flexReader{buf: buf}
 	width := int(buf[len(buf)-1])
 	packed := buf[len(buf)-2]
 	off := len(buf) - 2 - width
@@ -137,6 +177,15 @@ func (r *flexReader) indirect(off, width int) (int, error) {
 }
 
 func (r *flexReader) value(ref flexRef, depth int) (any, error) {
+	v, err := r.plain(ref, depth)
+	if r.describe && err == nil {
+		v = described(ref.typ, v)
+	}
+	return v, err
+}
+
+// plain decodes the value ref points at.
+func (r *flexReader) plain(ref flexRef, depth int) (any, error) {
 	if depth > maxFlexDepth {
 		return nil, fmt.Errorf("%w: flexbuffer nested too deeply", ErrFormat)
 	}

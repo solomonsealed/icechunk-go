@@ -28,6 +28,8 @@ type Session struct {
 	branch string
 	mu     sync.RWMutex
 	cs     *changeSet // nil when read-only (or after a successful commit)
+	// config is the repository's stored config when the session started.
+	config any
 }
 
 // Writable reports whether the session accepts changes.

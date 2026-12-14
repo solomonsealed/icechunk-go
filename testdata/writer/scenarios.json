@@ -645,5 +645,116 @@
   "like": "read_only",
   "status": {"availability": "read_only", "reason": "frozen for tests"},
   "disabled_flags": ["commit", "create_branch", "delete_branch", "reset_branch", "create_tag", "delete_tag"]
+ },
+ "splitting": {
+  "description": "A repository created with manifest splitting rules, which the Go writer creates too: every array and dimension condition, rules that apply together (each dimension takes its size from the first rule matching it), dimension names matched as patterns anywhere in the name, an empty or condition and a pattern that does not compile (matching nothing), arrays that no rule splits or without dimensions, and commits that write some of an array's splits and keep the others.",
+  "splitting": [
+   [{"path_matches": {"regex": "/1m/"}}, [{"condition": {"DimensionName": "y"}, "num_chunks": 2}, {"condition": {"DimensionName": "x"}, "num_chunks": 3}]],
+   [{"or": [{"name_matches": {"regex": "^zz$"}}, {"and": [{"path_matches": {"regex": "first"}}, "any_array"]}]}, [{"condition": {"Axis": 0}, "num_chunks": 3}, {"condition": "Any", "num_chunks": 2}]],
+   [{"and": [{"path_matches": {"regex": "^/other/"}}, {"or": []}]}, [{"condition": "Any", "num_chunks": 1}]],
+   [{"name_matches": {"regex": "("}}, [{"condition": "Any", "num_chunks": 1}]],
+   [{"path_matches": {"regex": "^/(1m|other|first)/"}}, [{"condition": "Any", "num_chunks": 4}]]
+  ],
+  "steps": [
+   {"op": "open", "session": "s1", "branch": "main"},
+   {"op": "create_group", "session": "s1", "path": "/"},
+   {"op": "create_array", "session": "s1", "path": "/1m/a", "spec": {"shape": [8, 6, 6], "chunks": [1, 1, 1], "data_type": "int16", "fill_value": -1, "codecs": [{"name": "bytes", "configuration": {"endian": "little"}}], "dimension_names": ["band", "y", "x"]}},
+   {"op": "write", "session": "s1", "path": "/1m/a", "start": [0, 0, 0], "shape": [8, 6, 6], "seed": 1},
+   {"op": "create_array", "session": "s1", "path": "/1m/c", "spec": {"shape": [6, 6], "chunks": [1, 1], "data_type": "int16", "fill_value": -1, "codecs": [{"name": "bytes", "configuration": {"endian": "little"}}], "dimension_names": ["yy", "lat_x"]}},
+   {"op": "write", "session": "s1", "path": "/1m/c", "start": [0, 0], "shape": [6, 6], "seed": 2},
+   {"op": "create_array", "session": "s1", "path": "/other/b", "spec": {"shape": [8, 6], "chunks": [1, 1], "data_type": "int16", "fill_value": -1, "codecs": [{"name": "bytes", "configuration": {"endian": "little"}}], "dimension_names": ["yy", "xyz"]}},
+   {"op": "write", "session": "s1", "path": "/other/b", "start": [0, 0], "shape": [8, 6], "seed": 3},
+   {"op": "create_array", "session": "s1", "path": "/first/zz", "spec": {"shape": [7, 5], "chunks": [1, 1], "data_type": "int16", "fill_value": -1, "codecs": [{"name": "bytes", "configuration": {"endian": "little"}}]}},
+   {"op": "write", "session": "s1", "path": "/first/zz", "start": [0, 0], "shape": [7, 5], "seed": 4},
+   {"op": "create_array", "session": "s1", "path": "/first/s", "spec": {"shape": [], "data_type": "int16", "fill_value": -1, "codecs": [{"name": "bytes", "configuration": {"endian": "little"}}]}},
+   {"op": "write", "session": "s1", "path": "/first/s", "start": [], "shape": [], "seed": 5},
+   {"op": "create_array", "session": "s1", "path": "/flat/v", "spec": {"shape": [10], "chunks": [1], "data_type": "int16", "fill_value": -1, "codecs": [{"name": "bytes", "configuration": {"endian": "little"}}]}},
+   {"op": "write", "session": "s1", "path": "/flat/v", "start": [0], "shape": [10], "seed": 6},
+   {"op": "commit", "session": "s1", "message": "c1"},
+   {"op": "open", "session": "s2", "branch": "main"},
+   {"op": "write", "session": "s2", "path": "/1m/a", "start": [3, 1, 2], "shape": [2, 2, 2], "seed": 7},
+   {"op": "delete_chunk", "session": "s2", "path": "/1m/c", "coords": [0, 0]},
+   {"op": "write", "session": "s2", "path": "/flat/v", "start": [9], "shape": [1], "seed": 8},
+   {"op": "commit", "session": "s2", "message": "c2 some splits"},
+   {"op": "open", "session": "s3", "branch": "main"},
+   {"op": "write", "session": "s3", "path": "/other/b", "start": [0, 0], "shape": [1, 1], "fill": true},
+   {"op": "write", "session": "s3", "path": "/first/zz", "start": [6, 4], "shape": [1, 1], "seed": 9},
+   {"op": "commit", "session": "s3", "message": "c3 fill"}
+  ]
+ },
+ "resplit": {
+  "description": "Changing the manifest splitting rules (upstream's save_config) of a repository created without any, and what commits write after: a commit that writes to an array writes anew the splits it writes to, keeps the manifests that lie within another split, and writes the part of each other manifest that a split holds to a manifest of its own; an array whose zarr.json changes is re-split the same way, a smaller shape included; a session keeps the rules it started with; rewrite_manifests writes one manifest per split of every array, and records the rules it used: upstream's default without any, given rules and empty rules.",
+  "steps": [
+   {"op": "open", "session": "s1", "branch": "main"},
+   {"op": "create_group", "session": "s1", "path": "/"},
+   {"op": "create_array", "session": "s1", "path": "/a", "spec": {"shape": [12], "chunks": [1], "data_type": "int16", "fill_value": -1, "codecs": [{"name": "bytes", "configuration": {"endian": "little"}}]}},
+   {"op": "write", "session": "s1", "path": "/a", "start": [0], "shape": [12], "seed": 1},
+   {"op": "create_array", "session": "s1", "path": "/m", "spec": {"shape": [6, 6], "chunks": [1, 1], "data_type": "int16", "fill_value": -1, "codecs": [{"name": "bytes", "configuration": {"endian": "little"}}], "dimension_names": ["y", "x"]}},
+   {"op": "write", "session": "s1", "path": "/m", "start": [0, 0], "shape": [6, 6], "seed": 2},
+   {"op": "create_array", "session": "s1", "path": "/keep", "spec": {"shape": [4], "chunks": [1], "data_type": "int16", "fill_value": -1, "codecs": [{"name": "bytes", "configuration": {"endian": "little"}}]}},
+   {"op": "write", "session": "s1", "path": "/keep", "start": [0], "shape": [4], "seed": 3},
+   {"op": "commit", "session": "s1", "message": "c1"},
+   {"op": "rewrite_manifests", "branch": "main", "message": "rewrite without rules"},
+   {"op": "set_splitting", "rules": [["any_array", [{"condition": "Any", "num_chunks": 3}]]]},
+   {"op": "open", "session": "s2", "branch": "main"},
+   {"op": "write", "session": "s2", "path": "/a", "start": [0], "shape": [1], "seed": 4},
+   {"op": "commit", "session": "s2", "message": "c2 split by 3"},
+   {"op": "set_splitting", "rules": [["any_array", [{"condition": "Any", "num_chunks": 2}]]]},
+   {"op": "open", "session": "s3", "branch": "main"},
+   {"op": "write", "session": "s3", "path": "/a", "start": [0], "shape": [1], "seed": 5},
+   {"op": "commit", "session": "s3", "message": "c3 split by 2"},
+   {"op": "open", "session": "s4", "branch": "main"},
+   {"op": "update_attributes", "session": "s4", "path": "/m", "attributes": {"resplit": true}},
+   {"op": "set_shape", "session": "s4", "path": "/keep", "shape": [3]},
+   {"op": "commit", "session": "s4", "message": "c4 metadata"},
+   {"op": "open", "session": "s5", "branch": "main"},
+   {"op": "set_splitting", "rules": [[{"path_matches": {"regex": "^/a$"}}, [{"condition": {"Axis": 0}, "num_chunks": 5}]]]},
+   {"op": "write", "session": "s5", "path": "/a", "start": [11], "shape": [1], "seed": 6},
+   {"op": "commit", "session": "s5", "message": "c5 with the rules it started with"},
+   {"op": "rewrite_manifests", "branch": "main", "message": "rewrite by 5", "metadata": {"by": "scenario"}},
+   {"op": "set_splitting", "rules": []},
+   {"op": "rewrite_manifests", "branch": "main", "message": "rewrite with no rules"},
+   {"op": "create_branch", "name": "dev", "at": "c1"},
+   {"op": "rewrite_manifests", "branch": "dev", "message": "rewrite dev"},
+   {"op": "rewrite_manifests", "branch": "nope", "message": "rewrite a missing branch"}
+  ]
+ },
+ "flags_update_config": {
+  "description": "The steps of resplit on a repository whose update_config feature flag is disabled: the splitting rules cannot change, and everything else goes on.",
+  "like": "resplit",
+  "disabled_flags": ["update_config"]
+ },
+ "flags_rewrite_manifests": {
+  "description": "The steps of resplit on a repository whose rewrite_manifests feature flag is disabled: manifest rewrites are refused (on a missing branch, the branch is looked up first), and everything else goes on.",
+  "like": "resplit",
+  "disabled_flags": ["rewrite_manifests"]
+ },
+ "read_only_splitting": {
+  "description": "A read-only repository created with splitting rules refuses to change them and to rewrite manifests.",
+  "status": {"availability": "read_only", "reason": "frozen for tests"},
+  "splitting": [["any_array", [{"condition": "Any", "num_chunks": 2}]]],
+  "steps": [
+   {"op": "set_splitting", "rules": [["any_array", [{"condition": "Any", "num_chunks": 3}]]]},
+   {"op": "rewrite_manifests", "branch": "main", "message": "rewrite"}
+  ]
+ },
+ "config_splitting": {
+  "description": "Changing the splitting rules of a repository whose config sets more (that of config, six updates per repo info file among them): the other settings are kept, and the ops log goes on across repo info files.",
+  "config": {"inline_chunk_threshold_bytes": 64, "num_updates_per_repo_info_file": 6, "manifest_split": {"path": "split/.*", "axis0": 2, "any": 3}, "storage": {"storage_class": "STANDARD_IA", "metadata_storage_class": "GLACIER_IR", "chunks_storage_class": "INTELLIGENT_TIERING"}},
+  "steps": [
+   {"op": "open", "session": "s1", "branch": "main"},
+   {"op": "create_group", "session": "s1", "path": "/"},
+   {"op": "create_array", "session": "s1", "path": "/split/grid", "spec": {"shape": [12, 9], "chunks": [1, 1], "data_type": "int16", "fill_value": -1, "codecs": [{"name": "bytes", "configuration": {"endian": "little"}}]}},
+   {"op": "write", "session": "s1", "path": "/split/grid", "start": [0, 0], "shape": [6, 9], "seed": 3},
+   {"op": "commit", "session": "s1", "message": "c1"},
+   {"op": "set_splitting", "rules": [[{"path_matches": {"regex": "grid"}}, [{"condition": {"Axis": 1}, "num_chunks": 4}]]]},
+   {"op": "open", "session": "s2", "branch": "main"},
+   {"op": "write", "session": "s2", "path": "/split/grid", "start": [6, 0], "shape": [6, 9], "seed": 5},
+   {"op": "commit", "session": "s2", "message": "c2"},
+   {"op": "set_splitting", "rules": [[{"path_matches": {"regex": "grid"}}, [{"condition": "Any", "num_chunks": 5}]]]},
+   {"op": "rewrite_manifests", "branch": "main", "message": "rewrite"},
+   {"op": "create_tag", "name": "t1", "at": "c2"},
+   {"op": "delete_tag", "name": "t1"}
+  ]
  }
 }

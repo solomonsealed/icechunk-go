@@ -8,8 +8,9 @@ Zarr arrays. It runs natively, and in Cloudflare Workers
 Go and icechunk-python/Rust can work on the same repositories: the Go writer
 produces files upstream reads and verifies, and it commits on top of
 upstream-written history (both directions are tested). Repository
-maintenance (garbage collection, expiration, configuration, migrations from
-spec v1) stays with the official library; see
+maintenance (garbage collection, expiration, configuration other than
+manifest splitting, migrations from spec v1) stays with the official
+library; see
 [`examples/python-writer`](examples/python-writer).
 
 ## Features
@@ -62,7 +63,8 @@ spec v1) stays with the official library; see
 
 ### Writing (spec v2)
 
-- `Create` a repository, open a `WritableSession` on a branch, create groups
+- `Create` a repository (`CreateWithConfig` to set its manifest splitting),
+  open a `WritableSession` on a branch, create groups
   and arrays (from a `zarr.ArraySpec` or a raw `zarr.json`), write chunks,
   virtual references and deletions, then `Commit` with metadata. Reads in a
   writable session see its uncommitted changes. A `zarr.json` is accepted
@@ -100,12 +102,24 @@ spec v1) stays with the official library; see
   commit creates need only `create_new_nodes`, and resizing an array to
   fewer chunks needs `update_chunks` too. `rebase` refuses the commits that
   have to rebase, and `create_branch`, `reset_branch`, `delete_branch`,
-  `create_tag` and `delete_tag` their operations. Flags are set with
-  icechunk-python (`Repository.set_feature_flag`).
-- Manifests follow the repository's `manifest.splitting` config as upstream
-  writes them: one manifest per split holding chunks, with the bounding box
-  of its chunks as extents, and a commit rewrites only the splits it
-  touched.
+  `create_tag` and `delete_tag` their operations. `update_config` refuses
+  `SetManifestSplitting`, and `rewrite_manifests` `RewriteManifests`.
+  Flags are set with icechunk-python (`Repository.set_feature_flag`).
+- Manifest splitting, as upstream. `CreateWithConfig` stores splitting
+  rules in a new repository and `SetManifestSplitting` replaces those of an
+  existing one, keeping its other settings and logging a `ConfigChanged`
+  update (upstream's `save_config`). Rules are typed after upstream's
+  conditions (`AnyArray`, `PathMatches`, `NameMatches`, `And`, `Or`;
+  `AnyDim`, `Axis`, `DimensionName`) and stored as icechunk-python stores
+  them, FlexBuffer types included. Every rule matching an array applies,
+  each dimension taking its split size from the first of them with a
+  condition matching it.
+  A commit writes a manifest for each split it changes, with the bounding
+  box of its chunks as extents, and keeps the others; an array's manifests
+  are re-split by the current rules whenever it changes. `RewriteManifests`
+  (upstream's `rewrite_manifests`) re-splits every array in one commit
+  that writes no chunk. Sessions keep the rules of the repository when they
+  were opened, as upstream's do.
 - `zarr.Array.Write` and `Set` write regions and selections (partly covered
   chunks are read-modified-written; chunks holding only the fill value are
   deleted, as zarr-python does; in shards only the touched inner chunks are
@@ -177,6 +191,28 @@ id, err := s.Commit(ctx, "add day 0", &icechunk.CommitOptions{Rebase: true})
 err = repo.CreateTag(ctx, "v1", id)
 ```
 
+Manifest splitting, so that no manifest holds more than 64 × 64 chunks of
+an array with dimensions named lat and lon:
+
+```go
+cfg := &icechunk.RepositoryConfig{ManifestSplitting: []icechunk.SplitRule{{
+	Arrays: icechunk.AnyArray(),
+	Dims: []icechunk.DimSplit{
+		{Dim: icechunk.DimensionName("^lat$"), NumChunks: 64},
+		{Dim: icechunk.DimensionName("^lon$"), NumChunks: 64},
+	},
+}}}
+repo, err := icechunk.CreateWithConfig(ctx, st, nil, cfg)
+err = repo.SetManifestSplitting(ctx, newRules)                // later: change the rules,
+id, err := repo.RewriteManifests(ctx, "main", "re-split", nil) // and re-split every array now
+```
+
+Splitting bounds what each commit rewrites. Committing the 10,000 chunks of
+a 100 × 100 chunk grid one at a time writes 1.05 GB of manifests unsplit
+(the last one 211 KB, about 21 bytes per chunk reference), 287 MB with
+64 × 64 splits and 26 MB with 16 × 16 splits, whose manifests stay under
+5.5 KB.
+
 `Repository` is safe for concurrent use and meant to be long-lived. It caches
 decoded snapshots and manifests (256 MiB by default). Manifests are searched
 in place in their flatbuffer, never expanded into per-ref Go structs, which
@@ -222,14 +258,21 @@ icechunk-go tag    ./repo v1 main
 
 - The writer handles spec v2 only (upgrade v1 repositories with
   icechunk-python). It does not compress virtual chunk locations, amend
-  commits, move nodes, change configuration, status or feature flags, or
-  run garbage collection and expiration. Virtual references are not checked
-  against the repository's configured virtual chunk containers.
+  commits, move nodes, change status, feature flags or configuration other
+  than manifest splitting, or run garbage collection and expiration.
+  Virtual references are not checked against the repository's configured
+  virtual chunk containers.
 - Reads do not consult those containers either:
   `Options.VirtualChunkContainers` alone decides what is read. A prefix there
   also serves locations upstream refuses, such as those under a parent of a
   configured container's `url_prefix` (upstream requires authorizing exactly
   that `url_prefix`).
+- Of the repository config, only manifest splitting can be set. Unlike
+  upstream's `create`, `CreateWithConfig` does not store the storage's
+  default settings with the rules. Split rule patterns are
+  matched with Go's `regexp` and upstream's with Rust's `regex`: keep to
+  the syntax both accept. Rules with a split size of 0, which upstream
+  stores but cannot commit with, are refused.
 - Rebase conflict detection is coarse: any commit that touched the same
   chunk, or changed or deleted the same node, conflicts.
 - Metadata files are not verified as upstream verifies them, with the
@@ -349,7 +392,9 @@ open an issue, which is worth doing for anything long-lived.
   lists scenarios (arrays of every writable type and codec, partial and
   fill-value writes, zarr.json rewrites, deletions, virtual refs, refs and
   their refusals, concurrent sessions with and without rebase, a
-  non-default repository config, a read-only repository, repositories
+  non-default repository config, manifest splitting rules (every
+  condition, rules that apply together, rules changed with commits
+  re-splitting, rewritten manifests), a read-only repository, repositories
   with each feature flag disabled (set by icechunk-python in the scenario's
   starting repository, `testdata/writer/initial`), tricky node names,
   single-change commits for the HTTP write endpoints, and `zarr.json`

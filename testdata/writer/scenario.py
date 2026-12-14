@@ -3,8 +3,9 @@ consistency tests (internal/conformance/writer_consistency_test.go).
 
 A scenario (testdata/writer/scenarios.json) is a list of steps: open a
 writable session, create groups and arrays, write regions, delete chunks and
-nodes, rewrite zarr.json, set virtual refs, commit (optionally rebasing), and
-create, reset or delete branches and tags. The Go test runs the same steps
+nodes, rewrite zarr.json, set virtual refs, commit (optionally rebasing),
+create, reset or delete branches and tags, change the manifest splitting
+rules (save_config) and rewrite manifests. The Go test runs the same steps
 with the Go writer. Both runs are reduced to a canonical description that
 leaves out what legitimately differs between writers (object ids, timestamps,
 compressed bytes), and must match.
@@ -17,12 +18,16 @@ repository icechunk-python creates with that config, runs the scenario's
 "setup" steps on, and then gives those disabled feature flags and that status;
 `record` keeps a copy of it in testdata/writer/initial/<name> for the Go test
 (the Go writer cannot set repository config, status or feature flags). A
-scenario that is "like" another runs that one's setup and steps, so the same
-steps can run under different flags.
+scenario with "splitting" rules (split_sizes as upstream serializes them)
+starts from a repository created with them, which both writers create; its
+copy is kept for TestSplitConfigLikeUpstream. A scenario that is "like"
+another runs that one's setup and steps, so the same steps can run under
+different flags.
 
 `serve` reads one command per line and answers one JSON object per line:
 
-    {"cmd": "create", "repo": DIR, "config": {...}, "status": {...}, "setup": [...], "disabled_flags": [...]}
+    {"cmd": "create", "repo": DIR, "config": {...}, "splitting": [...], "status": {...}, "setup": [...],
+     "disabled_flags": [...]}
                                                     create a spec v2 repository
     {"cmd": "step", "repo": DIR, "step": {...}}     apply one step: {"outcome": ...}
     {"cmd": "canonical", "repo": DIR}               {"canonical": ...} as read by Python
@@ -176,12 +181,68 @@ def make_config(c: dict | None):
     return cfg
 
 
+def split_condition(c):
+    """A ManifestSplitCondition from upstream's serialized form."""
+    C = ic.ManifestSplitCondition
+    if c == "any_array":
+        return C.AnyArray()
+    ((op, arg),) = c.items()
+    if op in ("and", "or"):
+        subs = [split_condition(x) for x in arg]
+        return C.and_conditions(subs) if op == "and" else C.or_conditions(subs)
+    return C.path_matches(arg["regex"]) if op == "path_matches" else C.name_matches(arg["regex"])
+
+
+def dim_condition(c):
+    """A ManifestSplitDimCondition from upstream's serialized form."""
+    D = ic.ManifestSplitDimCondition
+    if c == "Any":
+        return D.Any()
+    ((op, arg),) = c.items()
+    return D.Axis(arg) if op == "Axis" else D.DimensionName(arg)
+
+
+def make_splitting(rules: list):
+    """A ManifestSplittingConfig from split_sizes as upstream serializes them:
+    [[condition, [{"condition": dim condition, "num_chunks": n}, ...]], ...]."""
+    return ic.ManifestSplittingConfig(split_sizes=tuple(
+        (split_condition(cond), tuple((dim_condition(d["condition"]), d["num_chunks"]) for d in dims))
+        for cond, dims in rules))
+
+
+def describe_split_condition(c):
+    name = type(c).__name__
+    if name == "AnyArray":
+        return "any_array"
+    if name in ("And", "Or"):
+        return {name.lower(): [describe_split_condition(x) for x in c._0]}
+    return {"path_matches" if name == "PathMatches" else "name_matches": {"regex": c.regex}}
+
+
+def describe_dim_condition(c):
+    name = type(c).__name__
+    return "Any" if name == "Any" else {name: c._0}
+
+
+def describe_splitting(cfg) -> list | None:
+    """The stored split_sizes, as upstream serializes them; None when unset."""
+    split = cfg.manifest.splitting if cfg is not None and cfg.manifest is not None else None
+    if split is None or split.split_sizes is None:
+        return None
+    return [[describe_split_condition(cond), [{"condition": describe_dim_condition(d), "num_chunks": n} for d, n in dims]]
+            for cond, dims in split.split_sizes]
+
+
 def create_repo(path: str, scenario: dict) -> None:
-    """A scenario's repository before its steps: created with its config, then
-    its setup steps, its disabled feature flags, and last its status
-    ({availability, reason}, with a RepoAvailability name), since a repository
-    that is not online refuses the rest."""
-    repo = ic.Repository.create(ic.local_filesystem_storage(path), config=make_config(scenario.get("config")), spec_version=2)
+    """A scenario's repository before its steps: created with its config and
+    splitting rules, then its setup steps, its disabled feature flags, and
+    last its status ({availability, reason}, with a RepoAvailability name),
+    since a repository that is not online refuses the rest."""
+    config = make_config(scenario.get("config"))
+    if scenario.get("splitting") is not None:
+        config = config or ic.RepositoryConfig.default()
+        config.manifest = ic.ManifestConfig(splitting=make_splitting(scenario["splitting"]))
+    repo = ic.Repository.create(ic.local_filesystem_storage(path), config=config, spec_version=2)
     if scenario.get("setup"):
         runner = Runner(path)
         for step in scenario["setup"]:
@@ -194,8 +255,10 @@ def create_repo(path: str, scenario: dict) -> None:
 
 
 def has_initial(scenario: dict) -> bool:
-    """Whether the Go writer needs a copy of the repository create_repo makes."""
-    return any(scenario.get(k) for k in ("config", "status", "setup", "disabled_flags"))
+    """Whether to keep a copy of the repository create_repo makes: the Go
+    writer needs one unless it can create the repository itself, and the
+    config test reads those created with splitting rules."""
+    return any(scenario.get(k) for k in ("config", "status", "setup", "disabled_flags", "splitting"))
 
 
 def raw_bytes(seed: int, size: int) -> bytes:
@@ -238,8 +301,15 @@ class Runner:
     """Applies steps to one repository with icechunk-python."""
 
     def __init__(self, path: str):
-        self.repo = ic.Repository.open(ic.local_filesystem_storage(path))
+        self.storage = ic.local_filesystem_storage(path)
+        self.repo = ic.Repository.open(self.storage)
         self.sessions: dict[str, ic.Session] = {}
+
+    def reopen(self) -> ic.Repository:
+        """The repository as stored now. A Repository keeps the config it
+        was opened with, and the other writer may have changed it since."""
+        self.repo = ic.Repository.open(self.storage)
+        return self.repo
 
     def snapshot(self, label: str) -> str:
         """A snapshot by commit message (messages are unique in scenarios)."""
@@ -261,8 +331,17 @@ class Runner:
         op = step["op"]
         repo = self.repo
         if op == "open":
-            self.sessions[step["session"]] = repo.writable_session(step["branch"])
+            self.sessions[step["session"]] = self.reopen().writable_session(step["branch"])
             return
+        if op == "set_splitting":
+            cfg = self.reopen().config
+            manifest = cfg.manifest or ic.ManifestConfig()
+            manifest.splitting = make_splitting(step["rules"])
+            cfg.manifest = manifest
+            self.repo = self.repo.reopen(config=cfg)
+            return self.repo.save_config()
+        if op == "rewrite_manifests":
+            return self.reopen().rewrite_manifests(step["message"], branch=step["branch"], metadata=step.get("metadata"))
         if op == "create_branch":
             return repo.create_branch(step["name"], self.snapshot(step["at"]))
         if op == "reset_branch":
@@ -374,6 +453,7 @@ def canonical(path: str) -> dict:
             "disabled": sorted(f.id for f in repo.feature_flags() if f.setting is False),
         },
         "config": oracle.describe_config(ic.Repository.fetch_config(storage)),
+        "splitting": describe_splitting(ic.Repository.fetch_config(storage)),
         "snapshots": {},
         "diffs": {},
     }

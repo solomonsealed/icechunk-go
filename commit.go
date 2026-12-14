@@ -308,8 +308,15 @@ func notOnlineError(availability, reason string) error {
 // Creating repositories and sessions
 
 // Create initializes a new spec v2 repository in st, which must implement
-// storage.Writer and not already hold a repository.
+// storage.Writer and not already hold a repository. It stores no config:
+// see CreateWithConfig.
 func Create(ctx context.Context, st storage.Storage, opts *Options) (*Repository, error) {
+	return create(ctx, st, opts, nil)
+}
+
+// create is Create, storing config, the FlexBuffer of a stored config, in
+// the repo info file unless it is nil.
+func create(ctx context.Context, st storage.Storage, opts *Options, config []byte) (*Repository, error) {
 	w, ok := st.(storage.Writer)
 	if !ok {
 		return nil, ErrReadOnlyStorage
@@ -352,8 +359,10 @@ func Create(ctx context.Context, st storage.Storage, opts *Options) (*Repository
 		snapshots: []docSnapshot{{
 			id: InitialSnapshotID, flushedAt: now, message: "Repository initialized", metadata: md,
 		}},
-		status:  docStatus{availability: fbs.RepoAvailabilityOnline, setAt: now},
-		updates: []docUpdate{{typ: fbs.UpdateTypeRepoInitializedUpdate, updatedAt: now}},
+		status:    docStatus{availability: fbs.RepoAvailabilityOnline, setAt: now},
+		updates:   []docUpdate{{typ: fbs.UpdateTypeRepoInitializedUpdate, updatedAt: now}},
+		config:    config,
+		hasConfig: config != nil,
 	}
 	repoFile, err := doc.encode()
 	if err != nil {
@@ -380,7 +389,9 @@ func Create(ctx context.Context, st storage.Storage, opts *Options) (*Repository
 // changes become visible to others only when committed. As upstream, a
 // repository that is not online, or whose commit feature flag is disabled,
 // refuses the session, whatever the branch, so that nothing gets written to
-// it.
+// it. The session splits manifests by the rules the repository's config
+// holds when it starts, as upstream's sessions keep the config they start
+// with.
 func (r *Repository) WritableSession(ctx context.Context, branch string) (*Session, error) {
 	if _, err := r.writer(); err != nil {
 		return nil, err
@@ -404,7 +415,7 @@ func (r *Repository) WritableSession(ctx context.Context, branch string) (*Sessi
 	if err != nil {
 		return nil, err
 	}
-	return &Session{repo: r, snap: snap, id: id, branch: branch, cs: newChangeSet()}, nil
+	return &Session{repo: r, snap: snap, id: id, branch: branch, cs: newChangeSet(), config: info.Config}, nil
 }
 
 // ---------------------------------------------------------------------------
@@ -442,6 +453,12 @@ type commitPlan struct {
 // commit changes before anything is uploaded, and again when the repo info
 // file is updated (see ErrFeatureDisabled).
 func (s *Session) Commit(ctx context.Context, message string, opts *CommitOptions) (SnapshotID, error) {
+	return s.commit(ctx, message, opts, false)
+}
+
+// commit is Commit. With rewrite, it is upstream's manifest rewrite: every
+// array's manifests are written anew, split by the session's rules.
+func (s *Session) commit(ctx context.Context, message string, opts *CommitOptions, rewrite bool) (SnapshotID, error) {
 	w, err := s.writable()
 	if err != nil {
 		return SnapshotID{}, err
@@ -470,6 +487,10 @@ func (s *Session) Commit(ctx context.Context, message string, opts *CommitOption
 		if err != nil {
 			return SnapshotID{}, err
 		}
+		if rewrite {
+			// Checked after commit, as upstream checks it.
+			flags = slices.Insert(flags, 1, requiredFlag{featureRewriteManifests, "commit manifest rewrite"})
+		}
 		s.repo.Refresh()
 		info, err := s.repo.RepoInfo(ctx)
 		if err != nil {
@@ -485,11 +506,22 @@ func (s *Session) Commit(ctx context.Context, message string, opts *CommitOption
 				return SnapshotID{}, err
 			}
 		}
+		if rewrite {
+			// Like upstream, a manifest rewrite records the splitting config
+			// it used, upstream's default when the repository sets none.
+			var splitting any = defaultSplitting()
+			if sp := storedSplitting(s.config); sp != nil {
+				splitting = sp
+			}
+			if md, err = withIcechunkMetadata(md, "splitting_config", splitting); err != nil {
+				return SnapshotID{}, err
+			}
+		}
 		metadata, err := encodeMetadata(md)
 		if err != nil {
 			return SnapshotID{}, err
 		}
-		plan, err := s.buildCommit(ctx, base, message, metadata)
+		plan, err := s.buildCommit(ctx, base, message, metadata, rewrite)
 		if err != nil {
 			return SnapshotID{}, err
 		}
@@ -550,9 +582,10 @@ func (s *Session) Commit(ctx context.Context, message string, opts *CommitOption
 }
 
 // buildCommit computes the files of a commit applying the session's changes
-// on top of base. It fails with a *ConflictError if base contradicts them
-// (which only happens when rebasing).
-func (s *Session) buildCommit(ctx context.Context, base *Snapshot, message string, metadata []rawMetadataItem) (*commitPlan, error) {
+// on top of base, rewriting every manifest when rewrite is set. It fails
+// with a *ConflictError if base contradicts the changes (which only happens
+// when rebasing).
+func (s *Session) buildCommit(ctx context.Context, base *Snapshot, message string, metadata []rawMetadataItem, rewrite bool) (*commitPlan, error) {
 	cs := s.cs
 	baseNodes, err := base.Nodes()
 	if err != nil {
@@ -629,8 +662,8 @@ func (s *Session) buildCommit(ctx context.Context, base *Snapshot, message strin
 		}
 	}
 
-	// Manifests: rewrite those of arrays with chunk changes (or whose stored
-	// extents fall outside a smaller new shape); keep the rest.
+	// Manifests: as upstream, arrays without chunk changes or a new zarr.json
+	// keep theirs, and the others are written split by split (splitManifests).
 	baseFiles, err := base.ManifestFiles()
 	if err != nil {
 		return nil, err
@@ -654,23 +687,27 @@ func (s *Session) buildCommit(ctx context.Context, base *Snapshot, message strin
 		}
 		return nil
 	}
+	// write stores entries, the chunks of array n, in a new manifest whose
+	// extents are their bounding box, as upstream writes them.
+	write := func(n *Node, entries []chunkEntry) (ManifestRef, error) {
+		sort.Slice(entries, func(i, j int) bool { return compareCoords(entries[i].coords, entries[j].coords) < 0 })
+		mid := randomID12()
+		data, err := encodeManifest(mid, n.ID, entries)
+		if err != nil {
+			return ManifestRef{}, err
+		}
+		plan.manifests[mid] = data
+		plan.manifestPaths[mid] = n.Path
+		files = append(files, ManifestFileInfo{ID: mid, SizeBytes: uint64(len(data)), NumChunkRefs: uint32(len(entries))})
+		return ManifestRef{ID: mid, Extents: boundingBox(entries)}, nil
+	}
 	for i, n := range nodes {
 		if n.Type != ArrayNode {
 			continue
 		}
 		a := n.Array
 		edits := cs.chunks[n.ID]
-		// shrunk reports a manifest holding refs outside a smaller new shape.
-		shrunk := func(mr ManifestRef) bool {
-			for d, r := range mr.Extents {
-				if d < len(a.Shape) && r.To > a.Shape[d].NumChunks {
-					return true
-				}
-			}
-			return false
-		}
-		if len(edits) == 0 && !slices.ContainsFunc(a.Manifests, shrunk) {
-			// Arrays without chunk changes keep their manifests, as upstream.
+		if _, updated := cs.updatedArrays[n.ID]; !updated && len(edits) == 0 && !rewrite {
 			for _, mr := range a.Manifests {
 				if err := keep(mr); err != nil {
 					return nil, err
@@ -678,70 +715,9 @@ func (s *Session) buildCommit(ctx context.Context, base *Snapshot, message strin
 			}
 			continue
 		}
-		splits := manifestSplits{size: s.repo.splitSizes(n), shape: a.Shape}
-		// Splits to write anew: those with chunk edits, and those overlapping
-		// a manifest that cannot be kept as is (it spans several splits, or
-		// reaches beyond a smaller new shape).
-		dirty := map[string]bool{}
-		bySplit := map[string][]chunkEntry{}
-		for _, e := range edits {
-			if a.validChunkCoord(e.coords) {
-				k := splits.of(e.coords)
-				dirty[k] = true
-				if e.ref != nil {
-					bySplit[k] = append(bySplit[k], e)
-				}
-			}
-		}
-		for _, mr := range a.Manifests {
-			if ks := splits.overlapping(mr.Extents); len(ks) != 1 || shrunk(mr) {
-				for _, k := range ks {
-					dirty[k] = true
-				}
-			}
-		}
-		// What is left to keep: manifests within one split that stays clean.
-		var refs []ManifestRef
-		for _, mr := range a.Manifests {
-			if ks := splits.overlapping(mr.Extents); len(ks) == 1 && !dirty[ks[0]] {
-				if err := keep(mr); err != nil {
-					return nil, err
-				}
-				refs = append(refs, mr)
-				continue
-			}
-			m, err := s.repo.manifest(s.repo.reqArray(ctx, n.Path), mr.ID)
-			if err != nil {
-				return nil, err
-			}
-			err = m.forEach(n.ID, func(coords []uint32, ref *ChunkRef) error {
-				if !mr.contains(coords) || !a.validChunkCoord(coords) {
-					return nil
-				}
-				if _, edited := edits[coordsKey(coords)]; !edited {
-					k := splits.of(coords)
-					bySplit[k] = append(bySplit[k], chunkEntry{coords: coords, ref: ref})
-				}
-				return nil
-			})
-			if err != nil {
-				return nil, err
-			}
-		}
-		// One manifest per split holding chunks, as upstream writes them;
-		// its extents are the bounding box of those chunks.
-		for _, k := range slices.Sorted(maps.Keys(bySplit)) {
-			entries := bySplit[k]
-			sort.Slice(entries, func(i, j int) bool { return compareCoords(entries[i].coords, entries[j].coords) < 0 })
-			mid := randomID12()
-			data, err := encodeManifest(mid, n.ID, entries)
-			if err != nil {
-				return nil, err
-			}
-			plan.manifests[mid] = data
-			plan.manifestPaths[mid] = n.Path
-			files = append(files, ManifestFileInfo{ID: mid, SizeBytes: uint64(len(data)), NumChunkRefs: uint32(len(entries))})
-			refs = append(refs, ManifestRef{ID: mid, Extents: boundingBox(entries)})
+		refs, err := s.splitManifests(ctx, n, edits, rewrite, keep, write)
+		if err != nil {
+			return nil, err
 		}
 		sort.Slice(refs, func(i, j int) bool { return compareExtents(refs[i].Extents, refs[j].Extents) < 0 })
 		// A copy: n belongs to the base snapshot or to the session.
@@ -807,8 +783,9 @@ func (s *Session) buildCommit(ctx context.Context, base *Snapshot, message strin
 // Manifest splitting
 
 // manifestSplits divides an array's chunk grid into the regions upstream
-// writes separate manifests for: along each dimension, runs of size[d]
-// chunks (0: the dimension is not split).
+// writes separate manifests for (its ManifestSplits): along dimension d,
+// runs of size[d] chunks, the last one ending with the grid (size 0: the
+// dimension is not split).
 type manifestSplits struct {
 	size  []uint32
 	shape []DimensionShape
@@ -821,39 +798,114 @@ func (ms manifestSplits) index(d int, c uint32) uint32 {
 	return c / ms.size[d]
 }
 
-// of returns the key of the split holding chunk coords.
-func (ms manifestSplits) of(coords []uint32) string {
-	parts := make([]string, len(coords))
+// key names the split holding chunk coords.
+func (ms manifestSplits) key(coords []uint32) string {
+	idx := make([]uint32, len(coords))
 	for d, c := range coords {
-		parts[d] = fmt.Sprint(ms.index(d, c))
+		idx[d] = ms.index(d, c)
 	}
-	return strings.Join(parts, ",")
+	return coordsKey(idx)
 }
 
-// overlapping returns the keys of the splits a manifest's extents touch
-// (empty extents cover the whole grid).
-func (ms manifestSplits) overlapping(extents []ChunkRange) []string {
-	keys := []string{""}
-	for d, s := range ms.shape {
-		lo, hi := uint32(0), s.NumChunks
-		if d < len(extents) {
-			lo, hi = extents[d].From, extents[d].To
-		}
-		if hi == 0 {
-			hi = 1
-		}
-		var next []string
-		for _, k := range keys {
-			if d > 0 {
-				k += ","
-			}
-			for i := ms.index(d, lo); i <= ms.index(d, hi-1); i++ {
-				next = append(next, k+fmt.Sprint(i))
-			}
-		}
-		keys = next
+// within returns the key of the split holding all of extents, if one does.
+// That is upstream's complete overlap of a manifest with a split: empty
+// extents cover the whole grid, and so are within a split only of an array
+// without dimensions, and extents reaching beyond the grid within none.
+func (ms manifestSplits) within(extents []ChunkRange) (string, bool) {
+	if len(extents) != len(ms.shape) {
+		return "", false
 	}
-	return keys
+	idx := make([]uint32, len(extents))
+	for d, r := range extents {
+		if r.To <= r.From || r.To > ms.shape[d].NumChunks || ms.index(d, r.From) != ms.index(d, r.To-1) {
+			return "", false
+		}
+		idx[d] = ms.index(d, r.From)
+	}
+	return coordsKey(idx), true
+}
+
+// splitManifests returns the manifests of array n, which the commit changes
+// or rewrites, as upstream's flush_existing_node writes them: split by
+// split of its new shape, the chunks of a split go to one new manifest when
+// the commit edits one of them, or when rewrite is set. A split that stays
+// clean keeps each of the array's manifests that lies within it (calling
+// keep), and gets a new manifest for the part of each other manifest that
+// it holds. write stores the chunks of a new manifest.
+func (s *Session) splitManifests(ctx context.Context, n *Node, edits map[string]chunkEntry, rewrite bool,
+	keep func(ManifestRef) error, write func(*Node, []chunkEntry) (ManifestRef, error)) ([]ManifestRef, error) {
+	a := n.Array
+	size, err := splitSizes(s.config, n)
+	if err != nil {
+		return nil, err
+	}
+	splits := manifestSplits{size: size, shape: a.Shape}
+	// The chunks of the splits written anew, and which those are.
+	merged := map[string][]chunkEntry{}
+	dirty := map[string]bool{}
+	for _, e := range edits {
+		if a.validChunkCoord(e.coords) {
+			k := splits.key(e.coords)
+			dirty[k] = true
+			if e.ref != nil {
+				merged[k] = append(merged[k], e)
+			}
+		}
+	}
+	isDirty := func(k string) bool { return rewrite || dirty[k] }
+	// The part of manifest i in a clean split k.
+	type part struct {
+		split    string
+		manifest int
+	}
+	parts := map[part][]chunkEntry{}
+	var refs []ManifestRef
+	for i, mr := range a.Manifests {
+		if k, ok := splits.within(mr.Extents); ok && !isDirty(k) {
+			if err := keep(mr); err != nil {
+				return nil, err
+			}
+			refs = append(refs, mr)
+			continue
+		}
+		m, err := s.repo.manifest(s.repo.reqArray(ctx, n.Path), mr.ID)
+		if err != nil {
+			return nil, err
+		}
+		err = m.forEach(n.ID, func(coords []uint32, ref *ChunkRef) error {
+			if !mr.contains(coords) || !a.validChunkCoord(coords) {
+				return nil
+			}
+			k := splits.key(coords)
+			if !isDirty(k) {
+				p := part{k, i}
+				parts[p] = append(parts[p], chunkEntry{coords: coords, ref: ref})
+			} else if _, edited := edits[coordsKey(coords)]; !edited {
+				merged[k] = append(merged[k], chunkEntry{coords: coords, ref: ref})
+			}
+			return nil
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
+	for _, k := range slices.Sorted(maps.Keys(merged)) {
+		mr, err := write(n, merged[k])
+		if err != nil {
+			return nil, err
+		}
+		refs = append(refs, mr)
+	}
+	for _, p := range slices.SortedFunc(maps.Keys(parts), func(x, y part) int {
+		return cmp.Or(strings.Compare(x.split, y.split), cmp.Compare(x.manifest, y.manifest))
+	}) {
+		mr, err := write(n, parts[p])
+		if err != nil {
+			return nil, err
+		}
+		refs = append(refs, mr)
+	}
+	return refs, nil
 }
 
 // compareExtents orders manifest refs by their extents.
@@ -863,17 +915,18 @@ func compareExtents(a, b []ChunkRange) int {
 	})
 }
 
-// splitSizes returns, per dimension, how many chunks each manifest of the
-// array covers under the repository's manifest.splitting config (0: not
-// split). As upstream, the first entry of split_sizes whose array condition
-// matches applies, and within it the first condition matching each
-// dimension; regular expressions match anywhere in the path or name.
-func (r *Repository) splitSizes(n *Node) []uint32 {
+// splitSizes returns, per dimension, how many chunks each manifest of array
+// n covers under the manifest.splitting entry of config, a stored
+// repository config (0: not split). As upstream's get_split_sizes, every
+// rule of split_sizes whose array condition matches applies, in order: a
+// dimension takes its size from the first condition matching it in the
+// first such rule that has one. Patterns match anywhere in the path, name
+// or dimension name. As upstream, which cannot split by 0 chunks, a size of
+// 0 for a dimension fails.
+func splitSizes(config any, n *Node) ([]uint32, error) {
 	sizes := make([]uint32, len(n.Array.Shape))
-	cfg, _ := r.storedConfig().(map[string]any)
-	manifest, _ := cfg["manifest"].(map[string]any)
-	splitting, _ := manifest["splitting"].(map[string]any)
-	rules, _ := splitting["split_sizes"].([]any)
+	matched := make([]bool, len(sizes))
+	rules, _ := storedSplittingRules(config)
 	for _, rule := range rules {
 		pair, _ := rule.([]any)
 		if len(pair) != 2 || !arrayConditionMatches(pair[0], n.Path) {
@@ -881,23 +934,38 @@ func (r *Repository) splitSizes(n *Node) []uint32 {
 		}
 		dims, _ := pair[1].([]any)
 		for d := range sizes {
+			if matched[d] {
+				continue
+			}
 			name := ""
 			if d < len(n.Array.DimensionNames) {
 				name = n.Array.DimensionNames[d]
 			}
 			for _, dc := range dims {
 				m, _ := dc.(map[string]any)
-				if dimConditionMatches(m["condition"], d, name) {
-					if k, ok := configInt(m["num_chunks"]); ok && k > 0 && k <= math.MaxUint32 {
-						sizes[d] = uint32(k)
-					}
-					break
+				if !dimConditionMatches(m["condition"], d, name) {
+					continue
 				}
+				k, ok := configInt(m["num_chunks"])
+				if ok && k == 0 {
+					return nil, fmt.Errorf("%w: the manifest splitting config splits %s into runs of 0 chunks along dimension %d", ErrInvalidConfig, n.Path, d)
+				}
+				if ok && k > 0 && k < math.MaxUint32 {
+					sizes[d] = uint32(k)
+				}
+				matched[d] = true
+				break
 			}
 		}
-		return sizes
 	}
-	return sizes
+	return sizes, nil
+}
+
+// storedSplittingRules returns the split_sizes of a stored config.
+func storedSplittingRules(config any) ([]any, bool) {
+	splitting, _ := storedSplitting(config).(map[string]any)
+	rules, ok := splitting["split_sizes"].([]any)
+	return rules, ok
 }
 
 func configInt(v any) (int64, bool) {
@@ -912,6 +980,13 @@ func configInt(v any) (int64, bool) {
 	return 0, false
 }
 
+// matchesPattern reports whether the regular expression pattern matches s
+// anywhere. As upstream, a pattern that does not compile matches nothing.
+func matchesPattern(pattern, s string) bool {
+	re, err := regexp.Compile(pattern)
+	return err == nil && re.MatchString(s)
+}
+
 // arrayConditionMatches evaluates a stored ManifestSplitCondition:
 // "any_array", {"path_matches": {"regex": ...}}, {"name_matches": ...},
 // {"and": [...]} or {"or": [...]}.
@@ -920,18 +995,17 @@ func arrayConditionMatches(c any, path string) bool {
 		return s == "any_array"
 	}
 	m, _ := c.(map[string]any)
-	matches := func(v any, s string) bool {
+	regex := func(v any) string {
 		spec, _ := v.(map[string]any)
 		pattern, _ := spec["regex"].(string)
-		re, err := regexp.Compile(pattern)
-		return err == nil && re.MatchString(s)
+		return pattern
 	}
 	for k, v := range m {
 		switch k {
 		case "path_matches":
-			return matches(v, path)
+			return matchesPattern(regex(v), path)
 		case "name_matches":
-			return matches(v, path[strings.LastIndexByte(path, '/')+1:])
+			return matchesPattern(regex(v), path[strings.LastIndexByte(path, '/')+1:])
 		case "and", "or":
 			list, _ := v.([]any)
 			for _, sub := range list {
@@ -946,7 +1020,8 @@ func arrayConditionMatches(c any, path string) bool {
 }
 
 // dimConditionMatches evaluates a stored ManifestSplitDimCondition: "Any",
-// {"Axis": i} or {"DimensionName": name}.
+// {"Axis": i} or {"DimensionName": pattern}, which a dimension without a
+// name does not match.
 func dimConditionMatches(c any, axis int, name string) bool {
 	if s, ok := c.(string); ok {
 		return s == "Any"
@@ -957,8 +1032,8 @@ func dimConditionMatches(c any, axis int, name string) bool {
 		return ok && i == int64(axis)
 	}
 	if v, ok := m["DimensionName"]; ok {
-		s, _ := v.(string)
-		return name != "" && s == name
+		pattern, _ := v.(string)
+		return name != "" && matchesPattern(pattern, name)
 	}
 	return false
 }
