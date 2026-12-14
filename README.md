@@ -244,7 +244,15 @@ icechunk-go tag    ./repo v1 main
   checks are not made. An offset that points outside the file is an error
   when it is followed: at load for the tables that have required fields,
   when it is read for anything else. Alignment and the encoding of strings
-  are not checked.
+  are not checked. Nor is the apparent size of a file bounded, which the
+  verifier bounds at 4 GiB: offsets may point at the same string or vector,
+  or at ones that overlap, so that a file can hold far more than its size.
+  The nodes of a snapshot are decoded with each string and vector decoded
+  once, however many offsets point at it; the nodes of such a snapshot share
+  the slices they hold. Vectors that overlap without starting at the same
+  place are each decoded, and the other files are decoded once for each
+  offset: a crafted snapshot of 139 kB still lists as 1.2 GiB of nodes, and
+  a crafted repo info file of 28 kB takes 1.2 GiB to open.
 - As upstream's store addresses only the `default` chunk key encoding with
   separator `/`, arrays with other encodings (zarr-go's `v2` and `template`
   included) are created, but writes through `zarr.Array` to them fail, as
@@ -314,7 +322,11 @@ open an issue, which is worth doing for anything long-lived.
   with the generated accessors does, on files with any vtable given to any
   table and on thousands of random mutations, and must stop at upstream's
   limit on a file whose tables are shared. The list of required fields, and
-  the tables the walk visits, are checked against the schemas.
+  the tables the walk visits, are checked against the schemas. The nodes of
+  a snapshot must decode to what the generated accessors read one node at a
+  time, in every fixture as it is, with all the offsets of each kind
+  pointing at one string, vector or table, and corrupted at random, and in
+  memory proportional to the snapshot whatever its offsets share.
 - `testdata/check_http.py` compares zarr-python reading through the HTTP
   service (native or the Worker) with icechunk-python reading the repository
   directly.
