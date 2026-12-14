@@ -1,0 +1,80 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - run: go vet ./...
+      - run: test -z "$(gofmt -l . | tee /dev/stderr)"
+      - run: go mod tidy -diff
+      # Includes the replay of the recorded icechunk-python answers
+      # (internal/conformance). The decoder comparisons of the root package
+      # take minutes under -race, near the default 10m timeout.
+      - run: go test -race -timeout 30m ./...
+      # Under Node, as Cloudflare Workers run them: the R2 and S3 writes of
+      # cfworker, and every fixture read through compress's generic code
+      # rather than its assembly.
+      - run: GOOS=js GOARCH=wasm go test -exec "$(go env GOROOT)/lib/wasm/go_js_wasm_exec" ./cfworker ./internal/conformance
+      - run: GOOS=js GOARCH=wasm go build ./...
+      - run: GOOS=windows go build ./...
+
+  icechunk-python:
+    # Live comparison with icechunk-python, in the environment the fixtures
+    # and recordings were made with (testdata/requirements.txt). See "How it
+    # is built and tested" in README.md.
+    runs-on: ubuntu-latest
+    env:
+      ICECHUNK_PYTHON: .venv/bin/python
+      # Differences listed in knownInconsistencies fail too.
+      ICECHUNK_STRICT: "1"
+      # The tests show the end of Python's output when it fails; icechunk's
+      # LocalFileSystem warnings would fill it.
+      ICECHUNK_LOG: error
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: testdata/requirements.txt
+      - run: python -m venv .venv && .venv/bin/pip install -r testdata/requirements.txt
+      # TestPython* re-record the oracle with icechunk-python first;
+      # TestWriterScenariosLive interleaves Go, the HTTP endpoints and
+      # icechunk-python on one repository.
+      - run: go test -run '^(TestPython|TestWriterScenariosLive$)' ./internal/conformance
+      - name: icechunk-python reads and extends Go commits
+        env:
+          ICECHUNK_GO_WRITE_DIR: ${{ runner.temp }}/go-writes
+        run: |
+          go test -run '^(TestWriteForPython|TestWriteOnPythonRepos)$' ./internal/conformance
+          .venv/bin/python testdata/check_go_writer.py "$ICECHUNK_GO_WRITE_DIR"
+          .venv/bin/python testdata/check_go_on_python.py "$ICECHUNK_GO_WRITE_DIR"
+      - name: Go and icechunk-python store the same objects on S3 (moto_server)
+        env:
+          AWS_ACCESS_KEY_ID: test
+          AWS_SECRET_ACCESS_KEY: test
+          ICECHUNK_S3_ENDPOINT: http://localhost:5555
+          ICECHUNK_S3_BUCKET: icechunk-check
+        run: |
+          .venv/bin/moto_server -p 5555 > "$RUNNER_TEMP/moto.log" 2>&1 &
+          curl -sf --retry 30 --retry-connrefused --retry-delay 1 -o /dev/null "$ICECHUNK_S3_ENDPOINT/moto-api/"
+          .venv/bin/python testdata/check_s3_objects.py "$ICECHUNK_S3_ENDPOINT" "$ICECHUNK_S3_BUCKET"
+          go test -run '^TestWriteToS3$' ./internal/conformance
+          .venv/bin/python testdata/check_s3_objects.py "$ICECHUNK_S3_ENDPOINT" "$ICECHUNK_S3_BUCKET"

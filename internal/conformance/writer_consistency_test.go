@@ -1186,7 +1186,8 @@ func startPyDriver(t *testing.T) *pyDriver {
 	if py == "" {
 		t.Skip("set ICECHUNK_PYTHON to an interpreter with icechunk, zarr and numpy to run")
 	}
-	d := &pyDriver{cmd: exec.Command(py, writerTestdata+"/scenario.py", "serve")}
+	d := &pyDriver{cmd: exec.Command(py, "testdata/writer/scenario.py", "serve")}
+	d.cmd.Dir = repoRoot // so a relative ICECHUNK_PYTHON resolves from the module root
 	d.cmd.Stderr = &d.errb
 	var err error
 	if d.in, err = d.cmd.StdinPipe(); err != nil {
