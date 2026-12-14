@@ -171,7 +171,9 @@ func (s *Snapshot) Message() string { return s.message }
 // Metadata returns the commit properties.
 func (s *Snapshot) Metadata() (md map[string]any, err error) {
 	defer recoverFormat(&err)
-	return decodeMetadataItems(s.buf, s.root.MetadataLength(), s.root.Metadata, s.header.SpecVersion)
+	// The items of one vector have a name each: none is remembered ahead.
+	d := newMetadataDecoder(s.buf, 0)
+	return d.decode(d.items(s.root.MetadataLength(), s.root.Metadata, s.root.MetadataAt), s.header.SpecVersion)
 }
 
 // ManifestFiles lists every manifest file referenced by the snapshot.
@@ -227,7 +229,7 @@ func (s *Snapshot) Node(path string) (n *Node, err error) {
 	if i < count {
 		s.root.Nodes(&ns, i)
 		if bytes.Equal(ns.Path(), key) {
-			d := nodeDecoder{buf: s.buf, budget: len(s.buf)}
+			d := nodeDecoder{buf: s.buf, sharer: sharerOf(s.buf)}
 			return d.node(&ns)
 		}
 	}
@@ -244,7 +246,7 @@ func (s *Snapshot) Nodes() (out []*Node, err error) {
 	defer recoverFormat(&err)
 	count := vecLen(s.root.NodesLength(), s.buf)
 	out = make([]*Node, 0, count)
-	d := nodeDecoder{buf: s.buf, budget: len(s.buf)}
+	d := nodeDecoder{buf: s.buf, sharer: sharerOf(s.buf)}
 	var ns fbs.NodeSnapshot
 	for i := 0; i < count; i++ {
 		s.root.Nodes(&ns, i)
@@ -258,33 +260,16 @@ func (s *Snapshot) Nodes() (out []*Node, err error) {
 }
 
 // A nodeDecoder turns the nodes of a snapshot into Nodes, in time and memory
-// that its size bounds.
-//
-// Two offsets of a flatbuffer may point at the same string or vector, so that
-// the size of a snapshot does not bound what its nodes hold: a file of 83 kB
-// in which 5,000 offsets point at one array of 5,000 manifest refs holds
-// 25,000,000 of them, a gigabyte when each node gets its own. The strings
-// and vectors of a snapshot that shares none lie side by side, and add up to
-// less than its size. So the decoder counts the bytes of those it decodes,
-// and once they exceed the size of the snapshot it remembers what each one
-// decodes to from then on, by where it starts, and decodes it once. A
-// snapshot that shares nothing pays for the count alone.
-//
-// What is remembered is handed out again, so that the nodes of a snapshot
-// that shares a vector share the slice it decoded to. A slice has no room
-// to spare, so appending to one copies it.
+// that its size bounds: it decodes once a string or a vector that several
+// nodes hold (see sharer), and those nodes share the slice it decoded to. A
+// slice has no room to spare, so appending to one copies it.
 //
 // Upstream writes each dimension name once per snapshot, the one sharing
-// its files have. A name decodes to a string, which cannot change.
-//
-// Strings and vectors that overlap without starting at the same place are
-// different ones here, and each of them is decoded.
+// that the nodes of its files have. A name decodes to a string, which cannot
+// change.
 type nodeDecoder struct {
 	buf []byte
-	// budget is how many bytes of strings and vectors may still be decoded
-	// before the decoder starts to remember them.
-	budget  int
-	sharing bool
+	sharer
 
 	// What the strings and vectors decoded to since sharing was set, by
 	// where they start. A string is a path or a dimension name.
@@ -295,30 +280,6 @@ type nodeDecoder struct {
 	names     map[int][]string
 	manifests map[int][]ManifestRef
 	extents   map[int][]ChunkRange
-}
-
-// spend counts the size bytes of a string or vector that was decoded, and
-// reports whether the decoder is to remember what it decoded to.
-func (d *nodeDecoder) spend(size int) bool {
-	if d.sharing {
-		return true
-	}
-	d.budget -= size
-	d.sharing = d.budget < 0
-	return false
-}
-
-// remember keeps v as what the string or vector that starts at a position
-// decoded to. Nothing is kept for a negative position: that of a field its
-// table lacks, or of one whose decoding began before the decoder remembered.
-func remember[T any](m *map[int]T, at int, v T) {
-	if at < 0 {
-		return
-	}
-	if *m == nil {
-		*m = make(map[int]T)
-	}
-	(*m)[at] = v
 }
 
 // count guards an allocation for the n elements of size bytes each that a

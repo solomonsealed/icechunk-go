@@ -449,7 +449,7 @@ func TestNodesDecodeAsBefore(t *testing.T) {
 				{"remembering after the whole of it", len(buf), false},
 				{"remembering after ten times as much", 10 * len(buf), false},
 			} {
-				d := &nodeDecoder{buf: buf, budget: c.budget, sharing: c.start}
+				d := &nodeDecoder{buf: buf, sharer: sharer{budget: c.budget, sharing: c.start}}
 				got, err := decodeWith(buf, d)
 				if err != nil || !reflect.DeepEqual(got, want) {
 					t.Errorf("%s, %s: the nodes differ (%v)", what, c.when, err)
@@ -713,11 +713,11 @@ func TestNodesOfAWriterAreNotRemembered(t *testing.T) {
 		t.Fatal(err)
 	}
 	var nodes []*Node
-	never := allocated(func() { nodes, err = decodeWith(buf, &nodeDecoder{buf: buf, budget: 1 << 30}) })
+	never := allocated(func() { nodes, err = decodeWith(buf, &nodeDecoder{buf: buf, sharer: sharer{budget: 1 << 30}}) })
 	if err != nil || len(nodes) != 3000 {
 		t.Fatalf("%d nodes, %v", len(nodes), err)
 	}
-	always := allocated(func() { _, err = decodeWith(buf, &nodeDecoder{buf: buf, sharing: true}) })
+	always := allocated(func() { _, err = decodeWith(buf, &nodeDecoder{buf: buf, sharer: sharer{sharing: true}}) })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -855,7 +855,7 @@ func TestNodesOfOneVectorReadTwoWays(t *testing.T) {
 		if got, err := s.Nodes(); err != nil || !reflect.DeepEqual(got, want) {
 			t.Errorf("%s first: Nodes differs (%v)", want[0].Path, err)
 		}
-		got, err := decodeWith(buf, &nodeDecoder{buf: buf, sharing: true})
+		got, err := decodeWith(buf, &nodeDecoder{buf: buf, sharer: sharer{sharing: true}})
 		if err != nil || !reflect.DeepEqual(got, want) {
 			t.Errorf("%s first, remembering: %s has the shape %v and %s %v (%v)", want[0].Path, got[0].Path, got[0].Array.Shape, got[1].Path, got[1].Array.Shape, err)
 		}
@@ -867,7 +867,7 @@ func TestNodesOfOneVectorReadTwoWays(t *testing.T) {
 // that exceeds it, whose start it did not ask for. From then on it counts no
 // more.
 func TestDecoderRemembersPastItsBudget(t *testing.T) {
-	d := &nodeDecoder{budget: 10}
+	d := &sharer{budget: 10}
 	if d.spend(4) || d.spend(6) || d.sharing || d.budget != 0 {
 		t.Fatalf("after 10 bytes of 10: remembering is %v, %d bytes left", d.sharing, d.budget)
 	}
@@ -979,9 +979,9 @@ func TestNodesOfCorruptSnapshotsDecodeAsBefore(t *testing.T) {
 				refused++
 			}
 			for when, d := range map[string]*nodeDecoder{
-				"as Nodes does":              {buf: buf, budget: len(buf)},
-				"remembering from the start": {buf: buf, sharing: true},
-				"remembering after 64 bytes": {buf: buf, budget: 64},
+				"as Nodes does":              {buf: buf, sharer: sharerOf(buf)},
+				"remembering from the start": {buf: buf, sharer: sharer{sharing: true}},
+				"remembering after 64 bytes": {buf: buf, sharer: sharer{budget: 64}},
 			} {
 				got, err := decodeWith(buf, d)
 				if (err == nil) != (wantErr == nil) || (err != nil && !errors.Is(err, ErrFormat)) {

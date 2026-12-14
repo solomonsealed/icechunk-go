@@ -69,6 +69,71 @@ func (rcv *ManifestRef) ExtentsAt() int { return startOf(&rcv._tab, 6) }
 // NameAt returns where DimensionName.name starts.
 func (rcv *DimensionName) NameAt() int { return startOf(&rcv._tab, 4) }
 
+// Where the strings and vectors of a repo info file start, and those of the
+// metadata of a snapshot: the same positions, for the same use.
+
+// NameAt returns where MetadataItem.name starts.
+func (rcv *MetadataItem) NameAt() int { return startOf(&rcv._tab, 4) }
+
+// ValueAt returns where MetadataItem.value starts.
+func (rcv *MetadataItem) ValueAt() int { return startOf(&rcv._tab, 6) }
+
+// MetadataAt returns where Snapshot.metadata starts.
+func (rcv *Snapshot) MetadataAt() int { return startOf(&rcv._tab, 14) }
+
+// NameAt returns where Ref.name starts.
+func (rcv *Ref) NameAt() int { return startOf(&rcv._tab, 4) }
+
+// MessageAt returns where SnapshotInfo.message starts.
+func (rcv *SnapshotInfo) MessageAt() int { return startOf(&rcv._tab, 10) }
+
+// MetadataAt returns where SnapshotInfo.metadata starts.
+func (rcv *SnapshotInfo) MetadataAt() int { return startOf(&rcv._tab, 12) }
+
+// PrunedAncestorTxLogsAt returns where SnapshotInfo.pruned_ancestor_tx_logs starts.
+func (rcv *SnapshotInfo) PrunedAncestorTxLogsAt() int { return startOf(&rcv._tab, 14) }
+
+// LimitedAvailabilityReasonAt returns where RepoStatus.limited_availability_reason starts.
+func (rcv *RepoStatus) LimitedAvailabilityReasonAt() int { return startOf(&rcv._tab, 8) }
+
+// BackupPathAt returns where Update.backup_path starts.
+func (rcv *Update) BackupPathAt() int { return startOf(&rcv._tab, 10) }
+
+// NameAt returns where TagCreatedUpdate.name starts.
+func (rcv *TagCreatedUpdate) NameAt() int { return startOf(&rcv._tab, 4) }
+
+// NameAt returns where TagDeletedUpdate.name starts.
+func (rcv *TagDeletedUpdate) NameAt() int { return startOf(&rcv._tab, 4) }
+
+// NameAt returns where BranchCreatedUpdate.name starts.
+func (rcv *BranchCreatedUpdate) NameAt() int { return startOf(&rcv._tab, 4) }
+
+// NameAt returns where BranchDeletedUpdate.name starts.
+func (rcv *BranchDeletedUpdate) NameAt() int { return startOf(&rcv._tab, 4) }
+
+// NameAt returns where BranchResetUpdate.name starts.
+func (rcv *BranchResetUpdate) NameAt() int { return startOf(&rcv._tab, 4) }
+
+// BranchAt returns where NewCommitUpdate.branch starts.
+func (rcv *NewCommitUpdate) BranchAt() int { return startOf(&rcv._tab, 4) }
+
+// BranchAt returns where CommitAmendedUpdate.branch starts.
+func (rcv *CommitAmendedUpdate) BranchAt() int { return startOf(&rcv._tab, 4) }
+
+// MetadataAt returns where Repo.metadata starts.
+func (rcv *Repo) MetadataAt() int { return startOf(&rcv._tab, 16) }
+
+// DeletedTagAt returns where the j-th string of Repo.deleted_tags starts: the
+// vector holds an offset to each of its strings, and two of them may point
+// at the same one.
+func (rcv *Repo) DeletedTagAt(j int) int {
+	o := flatbuffers.UOffsetT(rcv._tab.Offset(10))
+	if o == 0 {
+		return -1
+	}
+	return int(rcv._tab.Indirect(rcv._tab.Vector(o) + flatbuffers.UOffsetT(j*4)))
+}
+
 // startOf follows the offset in a table's slot as the accessors do, in the
 // 32 bits of an offset. Where an int has 32 bits a position past 2 GiB comes
 // out negative; no buffer holds it, so that the accessors refuse to read it.

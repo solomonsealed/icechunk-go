@@ -60,7 +60,10 @@ type SnapshotInfo struct {
 	ParentID  *SnapshotID
 	FlushedAt time.Time
 	Message   string
-	// Metadata holds the commit properties (JSON-compatible values).
+	// Metadata holds the commit properties (JSON-compatible values). Treat
+	// it as read-only: the snapshots of a repo info file that stores their
+	// metadata once share the map, and properties that it stores once share
+	// their value. No writer stores them that way.
 	Metadata map[string]any
 }
 
@@ -122,24 +125,180 @@ func idFrom12(o *fbs.ObjectId12) SnapshotID {
 	return id
 }
 
-func decodeMetadataItems(buf []byte, n int, get func(*fbs.MetadataItem, int) bool, specVersion uint8) (map[string]any, error) {
-	return decodeMetadata(rawItems(vecLen(n, buf), get), specVersion)
+// A metadataDecoder decodes the strings and the metadata items of a snapshot
+// or of a repo info file, in time and memory that the size of the file
+// bounds: it decodes once a string or a vector that several offsets point at
+// (see sharer), and what they point from shares what it decoded to.
+type metadataDecoder struct {
+	buf []byte
+	sharer
+
+	// names is how many names of metadata items are remembered before
+	// sharing is set. Names are what the files of a writer share: upstream
+	// has always written once the name that several items of a file have,
+	// so that the names of a repo info file may count for more than the
+	// file holds, as they do with 3 properties in each snapshot at some 40
+	// bytes a name. A name that is remembered is not counted again, and
+	// such a file is read without anything else being remembered. So many
+	// names and no more, because a file in which each item has a name of
+	// its own gains nothing from the map.
+	names int
+
+	// What the strings and vectors decoded to since sharing was set, by
+	// where they start, and the names remembered before that.
+	strings map[int]string
+	values  map[int][]byte
+	vectors map[int][]rawMetadataItem
+
+	// What the items of a vector and the bytes of a value hold, by their
+	// first element: a vector or a value that was remembered above is one
+	// slice wherever it is held, and is turned into what it holds once too.
+	held      map[*rawMetadataItem]map[string]any
+	heldValue map[*byte]any
 }
 
-func decodeMetadata(items []rawMetadataItem, specVersion uint8) (map[string]any, error) {
+// newMetadataDecoder returns a decoder for the metadata of a file that
+// remembers so many names of items from the start.
+func newMetadataDecoder(buf []byte, names int) metadataDecoder {
+	return metadataDecoder{buf: buf, sharer: sharerOf(buf), names: names}
+}
+
+// text decodes b, a string of the file. While the decoder remembers, it
+// first asks at where the string starts, and hands out what it decoded to
+// before if it has.
+func (d *metadataDecoder) text(b []byte, at func() int) string {
+	pos := -1
+	if d.sharing {
+		pos = at()
+		if s, ok := d.strings[pos]; ok {
+			return s
+		}
+	}
+	s := string(b)
+	if d.spend(len(s)) {
+		remember(&d.strings, pos, s)
+	}
+	return s
+}
+
+// optional is text for a string that its table may lack.
+func (d *metadataDecoder) optional(b []byte, at func() int) *string {
+	if b == nil {
+		return nil
+	}
+	s := d.text(b, at)
+	return &s
+}
+
+// name decodes the name of a metadata item, which is text that may be
+// remembered from the start.
+func (d *metadataDecoder) name(it *fbs.MetadataItem) string {
+	at := -1
+	if d.sharing || d.names > 0 {
+		at = it.NameAt()
+		if s, ok := d.strings[at]; ok {
+			return s
+		}
+	}
+	s := string(it.Name())
+	if d.spend(len(s)) || len(d.strings) < d.names {
+		remember(&d.strings, at, s)
+	}
+	return s
+}
+
+func (d *metadataDecoder) value(it *fbs.MetadataItem) []byte {
+	at := -1
+	if d.sharing {
+		at = it.ValueAt()
+		if v, ok := d.values[at]; ok {
+			return v
+		}
+	}
+	// A value has no room to spare, so that appending to one that is shared
+	// copies it; an empty one is nil.
+	var v []byte
+	if b := it.ValueBytes(); len(b) > 0 {
+		v = make([]byte, len(b))
+		copy(v, b)
+	}
+	if d.spend(len(v)) {
+		remember(&d.values, at, v)
+	}
+	return v
+}
+
+// items decodes a vector of n metadata items, of which get reads one and
+// which starts where at says.
+func (d *metadataDecoder) items(n int, get func(*fbs.MetadataItem, int) bool, at func() int) []rawMetadataItem {
+	pos := -1
+	if d.sharing {
+		pos = at()
+		if items, ok := d.vectors[pos]; ok {
+			return items
+		}
+	}
+	out := make([]rawMetadataItem, vecLen(n, d.buf))
+	var it fbs.MetadataItem
+	for i := range out {
+		get(&it, i)
+		need(it.MissingRequired())
+		out[i] = rawMetadataItem{name: d.name(&it), value: d.value(&it)}
+	}
+	if d.spend(4 * n) {
+		remember(&d.vectors, pos, out)
+	}
+	return out
+}
+
+// decode turns metadata items into the values they hold, as a file of the
+// spec version encodes them. While the decoder remembers, the items of a
+// vector it handed out twice decode to one map, and a value that two items
+// share to one value.
+func (d *metadataDecoder) decode(items []rawMetadataItem, specVersion uint8) (map[string]any, error) {
+	remembering := d.sharing && len(items) > 0
+	if remembering {
+		if md, ok := d.held[&items[0]]; ok {
+			return md, nil
+		}
+	}
 	decode := format.DecodeFlexBuffer
 	if specVersion == 1 {
 		decode = format.DecodeMsgpack
 	}
 	out := make(map[string]any, len(items))
 	for _, it := range items {
-		v, err := decode(it.value)
+		v, err := d.decodeValue(it.value, decode)
 		if err != nil {
 			return nil, fmt.Errorf("decoding metadata %q: %w", it.name, err)
 		}
 		out[it.name] = v
 	}
+	if remembering {
+		if d.held == nil {
+			d.held = make(map[*rawMetadataItem]map[string]any)
+		}
+		d.held[&items[0]] = out
+	}
 	return out, nil
+}
+
+func (d *metadataDecoder) decodeValue(value []byte, decode func([]byte) (any, error)) (any, error) {
+	if !d.sharing || len(value) == 0 {
+		return decode(value)
+	}
+	if v, ok := d.heldValue[&value[0]]; ok {
+		return v, nil
+	}
+	v, err := decode(value)
+	if err != nil {
+		return nil, err
+	}
+	if d.heldValue == nil {
+		d.heldValue = make(map[*byte]any)
+	}
+	d.heldValue[&value[0]] = v
+	return v, nil
 }
 
 func deref(s *string) string {
@@ -150,12 +309,18 @@ func deref(s *string) string {
 }
 
 // parseRepoInfo decodes a `repo` file (header + compressed flatbuffer).
-func parseRepoInfo(raw []byte, limit int64) (info *RepoInfo, err error) {
-	defer recoverFormat(&err)
-	h, doc, err := decodeRepoDoc(raw, false, limit)
+func parseRepoInfo(raw []byte, limit int64) (*RepoInfo, error) {
+	h, doc, d, err := decodeRepoDoc(raw, false, limit)
 	if err != nil {
 		return nil, err
 	}
+	return d.info(h, doc)
+}
+
+// info turns the document that the decoder read, from a file with header h,
+// into what readers get.
+func (d *repoDecoder) info(h format.Header, doc *repoDoc) (info *RepoInfo, err error) {
+	defer recoverFormat(&err)
 	info = &RepoInfo{
 		SpecVersion:    int(doc.specVersion),
 		Implementation: h.Implementation,
@@ -176,13 +341,13 @@ func parseRepoInfo(raw []byte, limit int64) (info *RepoInfo, err error) {
 		info.SpecVersion = int(h.SpecVersion)
 	}
 	for i, s := range doc.snapshots {
-		md, err := decodeMetadata(s.metadata, 2)
+		md, err := d.decode(s.metadata, 2)
 		if err != nil {
 			return nil, err
 		}
 		info.Snapshots[i] = SnapshotInfo{ID: s.id, ParentID: s.parent, FlushedAt: microsToTime(s.flushedAt), Message: s.message, Metadata: md}
 	}
-	if info.Metadata, err = decodeMetadata(doc.metadata, 2); err != nil {
+	if info.Metadata, err = d.decode(doc.metadata, 2); err != nil {
 		return nil, err
 	}
 	if len(doc.config) > 0 {
