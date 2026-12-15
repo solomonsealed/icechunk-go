@@ -229,13 +229,14 @@ func (s *Session) node(path string) (*Node, error) {
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	if s.cs == nil {
-		return s.snap.Node(path)
-	}
 	return s.nodeLocked(path)
 }
 
+// nodeLocked is node, for callers holding s.mu, with path normalized.
 func (s *Session) nodeLocked(path string) (*Node, error) {
+	if s.cs == nil {
+		return s.snap.Node(path)
+	}
 	if n, ok := s.cs.newNodes[path]; ok {
 		return n, nil
 	}
@@ -296,6 +297,10 @@ func (s *Session) nodes() ([]*Node, error) {
 func (s *Session) sessionChunk(n *Node, coords []uint32) (ref *ChunkRef, edited bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	return s.sessionChunkLocked(n, coords)
+}
+
+func (s *Session) sessionChunkLocked(n *Node, coords []uint32) (ref *ChunkRef, edited bool) {
 	if s.cs == nil {
 		return nil, false
 	}
@@ -345,6 +350,7 @@ func (s *Session) SetMetadata(ctx context.Context, path string, zarrJSON []byte)
 	if s.cs == nil {
 		return ErrReadOnlySession
 	}
+	s.gen++
 	existing, err := s.nodeLocked(path)
 	switch {
 	case errors.Is(err, ErrNodeNotFound):
@@ -446,6 +452,7 @@ func (s *Session) DeleteNode(ctx context.Context, path string) error {
 	if s.cs == nil {
 		return ErrReadOnlySession // committed meanwhile
 	}
+	s.gen++
 	for _, n := range all {
 		if n.Path != path && !(path == "/" || strings.HasPrefix(n.Path, path+"/")) {
 			continue
@@ -469,24 +476,26 @@ func (s *Session) checkCoords(n *Node, coords []uint32) error {
 	return nil
 }
 
-func (s *Session) setChunkRef(n *Node, coords []uint32, ref *ChunkRef) error {
+// setChunkRef records ref (nil for a deleted chunk) as the chunk at coords
+// of the array at path, if check accepts the node the session holds there:
+// writes are checked under the same lock that records them.
+func (s *Session) setChunkRef(path string, coords []uint32, ref *ChunkRef, check func(*Node) error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.cs == nil {
 		return ErrReadOnlySession
 	}
-	// The node must still be the same one (not deleted or replaced).
-	cur, err := s.nodeLocked(n.Path)
+	cur, err := s.nodeLocked(path)
 	if err != nil {
 		return err
 	}
-	if cur.ID != n.ID {
-		return fmt.Errorf("%w: %s was replaced in this session", ErrNodeNotFound, n.Path)
+	if err := check(cur); err != nil {
+		return err
 	}
-	m := s.cs.chunks[n.ID]
+	m := s.cs.chunks[cur.ID]
 	if m == nil {
 		m = map[string]chunkEntry{}
-		s.cs.chunks[n.ID] = m
+		s.cs.chunks[cur.ID] = m
 	}
 	m[coordsKey(coords)] = chunkEntry{coords: append([]uint32(nil), coords...), ref: ref}
 	return nil
@@ -516,11 +525,30 @@ func (r *Repository) inlineThreshold() int {
 // SetChunk stores the encoded bytes of one chunk. Small chunks are kept
 // inline in the manifest; others are uploaded right away to chunks/.
 func (s *Session) SetChunk(ctx context.Context, path string, coords []uint32, data []byte) error {
-	w, err := s.writable()
-	if err != nil {
+	if _, err := s.writable(); err != nil {
 		return err
 	}
 	n, err := s.arrayNode(path)
+	if err != nil {
+		return err
+	}
+	return s.putChunk(ctx, n, coords, data, sameNode(n))
+}
+
+// sameNode accepts only n itself, not a node that replaced it.
+func sameNode(n *Node) func(*Node) error {
+	return func(cur *Node) error {
+		if cur.ID != n.ID {
+			return fmt.Errorf("%w: %s was replaced in this session", ErrNodeNotFound, n.Path)
+		}
+		return nil
+	}
+}
+
+// putChunk is SetChunk on array n. The chunk is recorded if check accepts
+// the array's node then (see setChunkRef).
+func (s *Session) putChunk(ctx context.Context, n *Node, coords []uint32, data []byte, check func(*Node) error) error {
+	w, err := s.writable()
 	if err != nil {
 		return err
 	}
@@ -540,7 +568,7 @@ func (s *Session) SetChunk(ctx context.Context, path string, coords []uint32, da
 		}
 		ref = &ChunkRef{Kind: NativeChunk, ID: id, Length: uint64(len(data))}
 	}
-	return s.setChunkRef(n, coords, ref)
+	return s.setChunkRef(n.Path, coords, ref, check)
 }
 
 // DeleteChunk removes a chunk; readers then see the fill value.
@@ -555,7 +583,7 @@ func (s *Session) DeleteChunk(ctx context.Context, path string, coords []uint32)
 	if err := s.checkCoords(n, coords); err != nil {
 		return err
 	}
-	return s.setChunkRef(n, coords, nil)
+	return s.setChunkRef(n.Path, coords, nil, sameNode(n))
 }
 
 // VirtualRef points a chunk at a byte range of an external object.
@@ -590,7 +618,7 @@ func (s *Session) SetVirtualRef(ctx context.Context, path string, coords []uint3
 	if v.ETag == "" && !v.LastModified.IsZero() {
 		ref.LastModified = v.LastModified.UTC().Truncate(time.Second)
 	}
-	return s.setChunkRef(n, coords, ref)
+	return s.setChunkRef(n.Path, coords, ref, sameNode(n))
 }
 
 // HasUncommittedChanges reports whether the session has edits to commit.
