@@ -330,6 +330,9 @@ func create(ctx context.Context, st storage.Storage, opts *Options, config []byt
 		return nil, err
 	}
 	ctx = storage.WithUserAgent(ctx, labels.userAgent("", false, nil, false))
+	if rs := resolveRetries(nil, o.StorageSettings.Retries); rs != (storage.Retries{}) {
+		ctx = storage.WithRetries(ctx, rs)
+	}
 	for _, key := range []string{repoInfoPath, v1BranchKey("main")} {
 		if _, err := st.Get(ctx, key, storage.RangeOf(0, 1)); err == nil {
 			return nil, fmt.Errorf("%w: a repository already exists here", ErrAlreadyExists)

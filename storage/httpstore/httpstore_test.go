@@ -644,7 +644,9 @@ func (f *faultyS3) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // A conditional write stamped with a write id recovers from a lost
 // response by reading the object back, as upstream's do.
 func TestS3PutReadsBackConditionalWrites(t *testing.T) {
-	ctx := context.Background()
+	// One try: the failed read-back below is a 500, which a retry would get
+	// past. Retries are tested in retry_test.go.
+	ctx := storage.WithRetries(context.Background(), storage.Retries{MaxTries: 1})
 	f := &faultyS3{fakeS3: &fakeS3{objects: map[string][]byte{}}}
 	srv := httptest.NewServer(f)
 	defer srv.Close()

@@ -39,6 +39,20 @@ func (r *R2) check() error {
 	return nil
 }
 
+// call calls method of the bucket binding with args and awaits it. A call R2
+// throttles (see r2Throttled) is made again, as ctx's retries say (see
+// storage.Retry), and once they run out its error wraps storage.ErrThrottled.
+func (r *R2) call(ctx context.Context, method string, args ...any) (js.Value, error) {
+	throttled := func(_ js.Value, err error) bool { return err != nil && r2Throttled(err.Error()) }
+	v, err := storage.Retry(ctx, func() (js.Value, error) {
+		return Await(ctx, r.bucket.Call(method, args...))
+	}, throttled)
+	if throttled(v, err) {
+		err = fmt.Errorf("%w (%w)", err, storage.ErrThrottled)
+	}
+	return v, err
+}
+
 // Get implements storage.Storage using R2Bucket.get with range and onlyIf.
 func (r *R2) Get(ctx context.Context, key string, opts *storage.GetOptions) ([]byte, error) {
 	if err := r.check(); err != nil {
@@ -67,7 +81,7 @@ func (r *R2) Get(ctx context.Context, key string, opts *storage.GetOptions) ([]b
 			o.Set("onlyIf", c)
 		}
 	}
-	obj, err := Await(ctx, r.bucket.Call("get", r.prefix+key, o))
+	obj, err := r.call(ctx, "get", r.prefix+key, o)
 	if err != nil {
 		return nil, fmt.Errorf("r2: get %s: %w", key, err)
 	}
@@ -105,7 +119,7 @@ func (r *R2) List(ctx context.Context, prefix string) ([]string, error) {
 		if cursor != "" {
 			o.Set("cursor", cursor)
 		}
-		res, err := Await(ctx, r.bucket.Call("list", o))
+		res, err := r.call(ctx, "list", o)
 		if err != nil {
 			return nil, fmt.Errorf("r2: list %s: %w", prefix, err)
 		}
@@ -125,17 +139,34 @@ type response struct {
 	body               []byte
 	etag, lastModified string
 	header             func(name string) string
+	throttled          bool // the store asked to try again later
 }
 
-// fetch performs a request with the Workers fetch API.
-func fetch(ctx context.Context, r s3req.Request, extra map[string]string) (response, error) {
-	return fetchWith(ctx, r, extra, nil)
+// fetch performs the request build returns with the Workers fetch API (see
+// send). A request the store throttles is built, and so signed, and sent
+// again, as ctx's retries say (see storage.Retry); the last response is
+// returned.
+func fetch(ctx context.Context, build func() (s3req.Request, error), extra map[string]string, body []byte) (response, error) {
+	return storage.Retry(ctx, func() (response, error) {
+		r, err := build()
+		if err != nil {
+			return response{}, err
+		}
+		resp, err := send(ctx, r, extra, body)
+		resp.throttled = err == nil && s3req.ThrottledResponse(r, resp.status, resp.body)
+		return resp, err
+	}, func(resp response, _ error) bool { return resp.throttled })
 }
 
-// fetchWith performs a request with the Workers fetch API, sending extra
+// request returns a build function for fetch that returns r as it is.
+func request(r s3req.Request) func() (s3req.Request, error) {
+	return func() (s3req.Request, error) { return r, nil }
+}
+
+// send performs a request with the Workers fetch API, sending extra
 // (configured) headers, the request's own, the User-Agent set on ctx (see
 // storage.WithUserAgent; a configured one goes first) and body, if any.
-func fetchWith(ctx context.Context, r s3req.Request, extra map[string]string, body []byte) (response, error) {
+func send(ctx context.Context, r s3req.Request, extra map[string]string, body []byte) (response, error) {
 	init := jsObject.New()
 	init.Set("method", r.Method)
 	h := jsObject.New()
@@ -204,7 +235,7 @@ func NewHTTP(baseURL string, header map[string]string) *HTTP {
 // Get implements storage.Storage.
 func (h *HTTP) Get(ctx context.Context, key string, opts *storage.GetOptions) ([]byte, error) {
 	r := s3req.Request{Method: "GET", URL: h.base + "/" + s3req.EscapePath(key), Header: s3req.GetHeaders(opts)}
-	resp, err := fetch(ctx, r, h.header)
+	resp, err := fetch(ctx, request(r), h.header, nil)
 	if err != nil {
 		return nil, fmt.Errorf("fetch %s: %w", key, err)
 	}
@@ -230,11 +261,7 @@ func NewS3(cfg storage.S3Config) *S3 {
 
 // Get implements storage.Storage.
 func (s *S3) Get(ctx context.Context, key string, opts *storage.GetOptions) ([]byte, error) {
-	r, err := s3req.Get(&s.cfg, key, opts, time.Now())
-	if err != nil {
-		return nil, err
-	}
-	resp, err := fetch(ctx, r, nil)
+	resp, err := fetch(ctx, func() (s3req.Request, error) { return s3req.Get(&s.cfg, key, opts, time.Now()) }, nil, nil)
 	if err != nil {
 		return nil, fmt.Errorf("fetch %s: %w", key, err)
 	}
@@ -246,16 +273,12 @@ func (s *S3) List(ctx context.Context, prefix string) ([]string, error) {
 	var out []string
 	token := ""
 	for {
-		r, err := s3req.List(&s.cfg, prefix, token, time.Now())
-		if err != nil {
-			return nil, err
-		}
-		resp, err := fetch(ctx, r, nil)
+		resp, err := fetch(ctx, func() (s3req.Request, error) { return s3req.List(&s.cfg, prefix, token, time.Now()) }, nil, nil)
 		if err != nil {
 			return nil, err
 		}
 		if resp.status != 200 {
-			return nil, fmt.Errorf("s3: listing %q: status %d: %s", prefix, resp.status, resp.body)
+			return nil, s3req.MarkThrottled(fmt.Errorf("s3: listing %q: status %d: %s", prefix, resp.status, resp.body), resp.status)
 		}
 		keys, next, truncated, err := s3req.ParseList(resp.body)
 		if err != nil {

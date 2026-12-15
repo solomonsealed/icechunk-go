@@ -44,13 +44,30 @@ type response struct {
 	body               []byte
 	etag, lastModified string
 	header             http.Header
+	throttled          bool // the store asked to try again later
 }
 
-func do(ctx context.Context, o *Options, r s3req.Request) (response, error) {
-	return doBody(ctx, o, r, nil)
+// do sends the request build returns, with body unless it is nil. A request
+// the store throttles is built, and so signed, and sent again, as ctx's
+// retries say (see storage.Retry); the last response is returned.
+func do(ctx context.Context, o *Options, build func() (s3req.Request, error), body []byte) (response, error) {
+	return storage.Retry(ctx, func() (response, error) {
+		r, err := build()
+		if err != nil {
+			return response{}, err
+		}
+		resp, err := send(ctx, o, r, body)
+		resp.throttled = err == nil && s3req.ThrottledResponse(r, resp.status, resp.body)
+		return resp, err
+	}, func(resp response, _ error) bool { return resp.throttled })
 }
 
-func doBody(ctx context.Context, o *Options, r s3req.Request, body []byte) (response, error) {
+// request returns a build function for do that returns r as it is.
+func request(r s3req.Request) func() (s3req.Request, error) {
+	return func() (s3req.Request, error) { return r, nil }
+}
+
+func send(ctx context.Context, o *Options, r s3req.Request, body []byte) (response, error) {
 	var rd io.Reader
 	if body != nil {
 		rd = bytes.NewReader(body)
@@ -84,7 +101,7 @@ func doBody(ctx context.Context, o *Options, r s3req.Request, body []byte) (resp
 	}
 	defer resp.Body.Close()
 	respBody, err := io.ReadAll(resp.Body)
-	return response{resp.StatusCode, respBody, resp.Header.Get("ETag"), resp.Header.Get("Last-Modified"), resp.Header}, err
+	return response{status: resp.StatusCode, body: respBody, etag: resp.Header.Get("ETag"), lastModified: resp.Header.Get("Last-Modified"), header: resp.Header}, err
 }
 
 func checkStatus(o *Options, key string, resp response, opts *storage.GetOptions) ([]byte, error) {
@@ -116,7 +133,7 @@ func New(baseURL string, opts *Options) *HTTP {
 // Get implements storage.Storage.
 func (h *HTTP) Get(ctx context.Context, key string, opts *storage.GetOptions) ([]byte, error) {
 	r := s3req.Request{Method: "GET", URL: h.base + "/" + s3req.EscapePath(key), Header: s3req.GetHeaders(opts)}
-	resp, err := do(ctx, h.opts, r)
+	resp, err := do(ctx, h.opts, request(r), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -134,11 +151,7 @@ func NewS3(cfg storage.S3Config, opts *Options) *S3 { return &S3{cfg: cfg, opts:
 
 // Get implements storage.Storage.
 func (s *S3) Get(ctx context.Context, key string, opts *storage.GetOptions) ([]byte, error) {
-	r, err := s3req.Get(&s.cfg, key, opts, time.Now())
-	if err != nil {
-		return nil, err
-	}
-	resp, err := do(ctx, s.opts, r)
+	resp, err := do(ctx, s.opts, func() (s3req.Request, error) { return s3req.Get(&s.cfg, key, opts, time.Now()) }, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -150,16 +163,12 @@ func (s *S3) List(ctx context.Context, prefix string) ([]string, error) {
 	var out []string
 	token := ""
 	for {
-		r, err := s3req.List(&s.cfg, prefix, token, time.Now())
-		if err != nil {
-			return nil, err
-		}
-		resp, err := do(ctx, s.opts, r)
+		resp, err := do(ctx, s.opts, func() (s3req.Request, error) { return s3req.List(&s.cfg, prefix, token, time.Now()) }, nil)
 		if err != nil {
 			return nil, err
 		}
 		if resp.status != http.StatusOK {
-			return nil, fmt.Errorf("httpstore: listing %q: status %d: %s", prefix, resp.status, strings.TrimSpace(string(resp.body)))
+			return nil, s3req.MarkThrottled(fmt.Errorf("httpstore: listing %q: status %d: %s", prefix, resp.status, strings.TrimSpace(string(resp.body))), resp.status)
 		}
 		keys, next, truncated, err := s3req.ParseList(resp.body)
 		if err != nil {
@@ -177,11 +186,7 @@ func (s *S3) List(ctx context.Context, prefix string) ([]string, error) {
 
 // GetVersion implements storage.Writer: the version is the object's ETag.
 func (s *S3) GetVersion(ctx context.Context, key string) ([]byte, string, error) {
-	r, err := s3req.Get(&s.cfg, key, nil, time.Now())
-	if err != nil {
-		return nil, "", err
-	}
-	resp, err := do(ctx, s.opts, r)
+	resp, err := do(ctx, s.opts, func() (s3req.Request, error) { return s3req.Get(&s.cfg, key, nil, time.Now()) }, nil)
 	if err != nil {
 		return nil, "", err
 	}
@@ -199,15 +204,14 @@ func (s *S3) GetVersion(ctx context.Context, key string) ([]byte, string, error)
 // If-None-Match for conditional writes, x-amz-storage-class for the storage
 // class and x-amz-meta-* headers for user metadata. A conditional write
 // stamped with a write id (storage.WriteIDMetadataKey) that fails with a
-// failed condition or a transport error reads the object back: if it holds
-// that write id, the write landed and its response was lost.
+// failed condition, a transport error or a throttled answer reads the object
+// back: if it holds that write id, the write landed and its response was
+// lost. That covers a write retried after the store throttled it (see
+// storage.Retry) that had landed: the retry fails its condition, or is
+// throttled until the tries run out, and the read-back finds the write.
 func (s *S3) Put(ctx context.Context, key string, data []byte, opts *storage.PutOptions) (string, error) {
-	r, err := s3req.Put(&s.cfg, key, data, opts, time.Now())
-	if err != nil {
-		return "", err
-	}
 	writeID := s3req.ConditionalWriteID(opts)
-	resp, err := doBody(ctx, s.opts, r, data)
+	resp, err := do(ctx, s.opts, func() (s3req.Request, error) { return s3req.Put(&s.cfg, key, data, opts, time.Now()) }, data)
 	if err != nil {
 		if writeID != "" {
 			if v, ours, rerr := s.readBack(ctx, key, writeID); rerr != nil || ours {
@@ -217,7 +221,7 @@ func (s *S3) Put(ctx context.Context, key string, data []byte, opts *storage.Put
 		return "", err
 	}
 	v, err := s3req.CheckPut(key, resp.status, resp.body, resp.etag)
-	if errors.Is(err, storage.ErrPreconditionFailed) && writeID != "" {
+	if writeID != "" && (errors.Is(err, storage.ErrPreconditionFailed) || errors.Is(err, storage.ErrThrottled)) {
 		if v, ours, rerr := s.readBack(ctx, key, writeID); rerr != nil || ours {
 			return v, rerr
 		}
@@ -231,11 +235,7 @@ func (s *S3) Put(ctx context.Context, key string, data []byte, opts *storage.Put
 // readBack reads key's write id after an ambiguous conditional write (see
 // s3req.ReadBack).
 func (s *S3) readBack(ctx context.Context, key, writeID string) (string, bool, error) {
-	r, err := s3req.Head(&s.cfg, key, time.Now())
-	if err != nil {
-		return "", false, err
-	}
-	resp, err := do(ctx, s.opts, r)
+	resp, err := do(ctx, s.opts, func() (s3req.Request, error) { return s3req.Head(&s.cfg, key, time.Now()) }, nil)
 	if err != nil {
 		return "", false, fmt.Errorf("httpstore: reading back %s: %w", key, err)
 	}
@@ -248,11 +248,7 @@ func (s *S3) readBack(ctx context.Context, key, writeID string) (string, bool, e
 
 // Copy implements storage.Copier with CopyObject.
 func (s *S3) Copy(ctx context.Context, src, dst string, opts *storage.PutOptions) (string, error) {
-	r, err := s3req.Copy(&s.cfg, src, dst, opts, time.Now())
-	if err != nil {
-		return "", err
-	}
-	resp, err := do(ctx, s.opts, r)
+	resp, err := do(ctx, s.opts, func() (s3req.Request, error) { return s3req.Copy(&s.cfg, src, dst, opts, time.Now()) }, nil)
 	if err != nil {
 		return "", err
 	}
@@ -265,27 +261,19 @@ func (s *S3) Copy(ctx context.Context, src, dst string, opts *storage.PutOptions
 
 // Delete implements storage.Writer.
 func (s *S3) Delete(ctx context.Context, key string) error {
-	r, err := s3req.Delete(&s.cfg, key, time.Now())
-	if err != nil {
-		return err
-	}
-	resp, err := do(ctx, s.opts, r)
+	resp, err := do(ctx, s.opts, func() (s3req.Request, error) { return s3req.Delete(&s.cfg, key, time.Now()) }, nil)
 	if err != nil {
 		return err
 	}
 	if resp.status != 200 && resp.status != 204 && resp.status != 404 {
-		return fmt.Errorf("httpstore: DELETE %s: status %d", key, resp.status)
+		return s3req.MarkThrottled(fmt.Errorf("httpstore: DELETE %s: status %d", key, resp.status), resp.status)
 	}
 	return nil
 }
 
 // LastModified implements storage.ModTimer with HeadObject.
 func (s *S3) LastModified(ctx context.Context, key string) (time.Time, error) {
-	r, err := s3req.Head(&s.cfg, key, time.Now())
-	if err != nil {
-		return time.Time{}, err
-	}
-	resp, err := do(ctx, s.opts, r)
+	resp, err := do(ctx, s.opts, func() (s3req.Request, error) { return s3req.Head(&s.cfg, key, time.Now()) }, nil)
 	if err != nil {
 		return time.Time{}, err
 	}
