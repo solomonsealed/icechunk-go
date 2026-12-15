@@ -54,7 +54,7 @@ library; see
 - **Request attribution**, as in icechunk 2.3: every request names itself in
   its `User-Agent` header, with the array path and chunk coordinates it is
   for and the optional `Options.Attribution` labels (client, workload,
-  principal), e.g. `weatherlib/0.9 icechunk/2.4.1 (workload=nightly;
+  principal), e.g. `weatherlib/0.9 icechunk/2.4.2 (workload=nightly;
   array=g/temperature; chunk=0/1/2)`. The product token is upstream's, at
   the release this module is aligned with (`icechunk.CompatibleVersion`).
 - **A size limit for metadata files**, off by default as upstream has none:
@@ -146,7 +146,7 @@ library; see
   metadata upstream stamps: `icspecver`, `icclient`, `icfiletype` and
   `iccompalg` on snapshots, manifests, transaction logs and the repo info
   file. Like file headers, `icclient` names upstream's client at the
-  release this module is aligned with (`ic-2.4.1`). A conditional write of the repo info file carries a write id
+  release this module is aligned with (`ic-2.4.2`). A conditional write of the repo info file carries a write id
   (`icechunkwriteid`): when it fails with a failed condition or a lost
   response, the store reads the object back, and the write succeeded if
   the object holds that id. Repo info backups are server-side copies where
@@ -371,7 +371,7 @@ open an issue, which is worth doing for anything long-lived.
   test.
 - `testdata/upstream`: upstream's own on-disk compatibility fixtures. The tests
   assert the same facts as upstream's `test_can_read_old.py`.
-- `testdata/generated`: repositories written by icechunk-python 2.4.1 (with
+- `testdata/generated`: repositories written by icechunk-python 2.4.2 (with
   zarr-python 3.4.1; `testdata/requirements.txt` pins the environment) via
   `testdata/generate.py` (every data type and codec above, sharding,
   rectilinear grids, 2000 dictionary-compressed virtual chunks, checksums,

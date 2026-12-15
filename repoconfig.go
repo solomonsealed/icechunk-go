@@ -163,7 +163,7 @@ func splittingDocument(rules []SplitRule) (map[string]any, error) {
 }
 
 // The fields of upstream's RepositoryConfig and ManifestConfig (icechunk
-// 2.4.1). Upstream stores a config with every one of them, null when unset,
+// 2.4.2). Upstream stores a config with every one of them, null when unset,
 // and so does this module.
 var (
 	configFields = []string{
