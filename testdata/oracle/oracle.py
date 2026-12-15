@@ -51,7 +51,7 @@ import platform
 import random
 import sys
 import threading
-from datetime import timezone
+from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
@@ -119,6 +119,13 @@ def err(e: BaseException) -> str:
 
 def iso(dt) -> str:
     return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+def iso_text(s: str) -> str:
+    """A timestamp from upstream's JSON, in iso()'s form. chrono writes 0, 3,
+    6 or 9 fraction digits, the fewest that hold the value, so a time on a
+    whole millisecond would otherwise read .823Z here and .823000Z elsewhere."""
+    return iso(datetime.fromisoformat(s))
 
 
 def jsonable(v):
@@ -317,7 +324,7 @@ def normalize_update(u: dict) -> dict:
         "name": name if name is not None else branch,
         "snapshot_id": t.pop("new_snap_id", None),
         "previous_snapshot_id": t.pop("previous_snap_id", None),
-        "updated_at": u["updated_at"],
+        "updated_at": iso_text(u["updated_at"]),
         "backup_path": u.get("backup_path"),
         # Fields the Go Update struct does not carry (flag ids, statuses, ...).
         "other": jsonable(t),
@@ -434,7 +441,7 @@ def describe_repo(repo, spec: int, stored_config, path: Path) -> tuple[dict, lis
             "tags": info["tags"],
             "deleted_tags": info.get("deleted_tags", []),
             "snapshots": [
-                {"id": s["id"], "parent_id": s.get("parent_id"), "flushed_at": s["flushed_at"],
+                {"id": s["id"], "parent_id": s.get("parent_id"), "flushed_at": iso_text(s["flushed_at"]),
                  "message": s["message"], "metadata": jsonable(s.get("metadata", {}))}
                 for s in info["snapshots"]
             ],
@@ -543,7 +550,7 @@ def describe_snapshot(repo, sid: str, arrays: dict, manifests: dict) -> dict:
     out = {
         "header": {"written_by": insp["header"]["written_by"], "spec_version": insp["header"]["spec_version"]},
         "id": insp["id"],
-        "flushed_at": insp["flushed_at"],
+        "flushed_at": iso_text(insp["flushed_at"]),
         "message": insp["commit_message"],
         "metadata": jsonable(insp.get("metadata", {})),
         "manifests": [{"id": m["id"], "size_bytes": m["size_bytes"], "num_chunk_refs": m["num_chunk_refs"]}

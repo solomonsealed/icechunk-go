@@ -55,7 +55,7 @@ const (
 
 // Header is the parsed fixed-size header of a metadata file.
 type Header struct {
-	// Implementation is the writer's self-reported name, e.g. "ic-2.4.1".
+	// Implementation is the writer's self-reported name, e.g. "ic-2.4.2".
 	Implementation string
 	SpecVersion    uint8
 	FileType       FileType

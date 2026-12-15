@@ -346,8 +346,10 @@ func (d *repoDoc) snapshotIndex(id SnapshotID) (int, bool) {
 	return slices.BinarySearchFunc(d.snapshots, id, func(s docSnapshot, id SnapshotID) int { return bytes.Compare(s.id[:], id[:]) })
 }
 
-// nextUpdateTime returns now, or later if needed for the ops log to stay
-// strictly increasing (upstream rejects non-increasing timestamps).
+// nextUpdateTime returns now, or one microsecond after the newest update if
+// now is not after it, so that the ops log stays strictly increasing. This
+// matches upstream's timestamp_after since 2.4.2. Before 2.4.2, upstream
+// refused such an update.
 func (d *repoDoc) nextUpdateTime(now time.Time) uint64 {
 	t := uint64(now.UnixMicro())
 	if len(d.updates) > 0 && t <= d.updates[0].updatedAt {

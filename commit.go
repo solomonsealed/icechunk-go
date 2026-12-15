@@ -728,12 +728,17 @@ func (s *Session) buildCommit(ctx context.Context, base *Snapshot, message strin
 		nodes[i] = &c
 	}
 
-	// Snapshot timestamps must increase along the history.
+	// Snapshot timestamps must increase along the history: a snapshot is
+	// dated one microsecond after its parent if the clock has not moved past
+	// the parent, as upstream's timestamp_after does since 2.4.2.
 	now := time.Now()
 	plan.flushedAt = uint64(now.UnixMicro())
 	if parent := uint64(base.FlushedAt().UnixMicro()); plan.flushedAt <= parent {
 		// The parent claims to be from the future (a writer with a fast
-		// clock): follow it only within the clock-skew allowance.
+		// clock): follow it only within the clock-skew allowance. Upstream
+		// refuses the same commit when it finds that the snapshot's date
+		// differs from the object store's clock by too much, but only after
+		// writing the snapshot.
 		if time.UnixMicro(int64(parent)).Sub(now) > maxClockSkew {
 			return nil, fmt.Errorf("%w: the parent snapshot is dated %s", ErrClockSkew, base.FlushedAt().Format(time.RFC3339))
 		}
