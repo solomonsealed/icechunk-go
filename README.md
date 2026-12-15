@@ -29,7 +29,10 @@ library; see
   keys upstream stores them at, and `zarr.json` attributes keep integers
   exact, as in Python.
 - **Zarr v3 arrays**: region reads into N-d results, typed accessors and a
-  Zarr key/value view (`Store`) using upstream's key layout.
+  Zarr key/value view (`Store`) using upstream's key layout. Besides
+  upstream's listings, `Store.WalkKeys` yields keys by string prefix as it
+  finds them, reading only the manifests that can hold matching chunks, so
+  a caller can stop early with bounded memory.
   Arrays come from [zarr-go](https://github.com/solomonsealed/zarr-go): every
   zarr-python data type and codec (plus the zarr-extensions types such as
   bfloat16 and float8), sharding with partial reads and writes, regular and
@@ -176,6 +179,7 @@ temps, err := zarr.Convert[float32](nd)                          // or nd.Values
 
 for si, err := range repo.Ancestry(ctx, icechunk.AtBranch("main")) { /* commits */ }
 raw, err := session.Store().Get(ctx, "temperature/c/0/0/0")      // Zarr key/value view
+for key, err := range session.Store().WalkKeys(ctx, "temperature/c/0/") { /* keys as found */ }
 ```
 
 Writing:
