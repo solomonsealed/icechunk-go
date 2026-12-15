@@ -29,7 +29,10 @@ library; see
   keys upstream stores them at, and `zarr.json` attributes keep integers
   exact, as in Python.
 - **Zarr v3 arrays**: region reads into N-d results, typed accessors and a
-  Zarr key/value view (`Store`) using upstream's key layout.
+  Zarr key/value view (`Store`) using upstream's key layout. Besides
+  upstream's listings, `Store.WalkKeys` yields keys by string prefix as it
+  finds them, reading only the manifests that can hold matching chunks, so
+  a caller can stop early with bounded memory.
   Arrays come from [zarr-go](https://github.com/solomonsealed/zarr-go): every
   zarr-python data type and codec (plus the zarr-extensions types such as
   bfloat16 and float8), sharding with partial reads and writes, regular and
@@ -61,6 +64,10 @@ library; see
 - **An HTTP service** (`serve`): JSON API plus a read-only Zarr store, so
   zarr-python, zarrita.js and similar clients can read a repository through a
   Worker, and optional token-protected endpoints that create and write arrays.
+  The summary reads a spec v2 repository's repo info file once, and `HEAD`
+  on a Zarr key answers from the snapshot and manifests without fetching
+  the chunk (a virtual chunk's source is checked with a one-byte read, so
+  `HEAD` fails as `GET` would once it has changed).
 
 ### Writing (spec v2)
 
@@ -173,6 +180,7 @@ temps, err := zarr.Convert[float32](nd)                          // or nd.Values
 
 for si, err := range repo.Ancestry(ctx, icechunk.AtBranch("main")) { /* commits */ }
 raw, err := session.Store().Get(ctx, "temperature/c/0/0/0")      // Zarr key/value view
+for key, err := range session.Store().WalkKeys(ctx, "temperature/c/0/") { /* keys as found */ }
 ```
 
 Writing:

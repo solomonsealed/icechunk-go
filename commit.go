@@ -577,6 +577,7 @@ func (s *Session) commit(ctx context.Context, message string, opts *CommitOption
 			return plan.parsed, int64(len(plan.parsed.buf)), nil
 		})
 		s.snap, s.id, s.cs = plan.parsed, plan.id, nil
+		s.gen++
 		return plan.id, nil
 	}
 }

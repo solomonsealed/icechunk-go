@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"iter"
 	"sort"
 	"strconv"
 	"strings"
@@ -241,6 +242,85 @@ func (st *Store) ListPrefix(ctx context.Context, prefix string) ([]string, error
 	}
 	sort.Strings(out)
 	return out, nil
+}
+
+// WalkKeys yields every key that begins with prefix, compared as strings
+// as object stores list them: "a/b" matches the keys of /a/b and of a
+// sibling /a/bc, and "" matches every key. Unlike ListPrefix, it yields
+// keys as it finds them, node by node in path order (a node's zarr.json,
+// then its chunks), without collecting or sorting them, so a caller can
+// stop at any point, by breaking out of the loop or cancelling ctx,
+// having read only the manifests it needed. Arrays, and manifests, that
+// hold no key with the prefix are skipped: "a/c/3/" reads only the
+// manifests of /a that hold chunks in row 3. An error, including ctx's,
+// is yielded last.
+func (st *Store) WalkKeys(ctx context.Context, prefix string) iter.Seq2[string, error] {
+	return func(yield func(string, error) bool) {
+		nodes, err := st.s.nodes()
+		if err != nil {
+			yield("", err)
+			return
+		}
+		for _, n := range nodes {
+			if err := ctx.Err(); err != nil {
+				yield("", err)
+				return
+			}
+			base := "" // the prefix of all of n's keys
+			if n.Path != "/" {
+				base = strings.TrimPrefix(n.Path, "/") + "/"
+			}
+			if !strings.HasPrefix(base, prefix) && !strings.HasPrefix(prefix, base) {
+				continue
+			}
+			if md := base + "zarr.json"; strings.HasPrefix(md, prefix) && !yield(md, nil) {
+				return
+			}
+			if n.Type != ArrayNode {
+				continue
+			}
+			rest := "" // what prefix adds to base
+			if len(prefix) > len(base) {
+				rest = prefix[len(base):]
+			}
+			lead, ok := leadingCoords(rest)
+			if !ok {
+				continue
+			}
+			for e, err := range st.s.chunkRefs(ctx, n.Path, lead) {
+				if err == nil {
+					err = ctx.Err()
+				}
+				if err != nil {
+					yield("", err)
+					return
+				}
+				if key := chunkKey(n.Path, e.Coords); strings.HasPrefix(key, prefix) && !yield(key, nil) {
+					return
+				}
+			}
+		}
+	}
+}
+
+// leadingCoords returns the chunk coordinates that rest, what a key prefix
+// adds to an array's own prefix, fixes: [3 1] for "c/3/1/" or "c/3/1/2",
+// whose last coordinate is only begun. ok is false when no chunk key can
+// begin with rest.
+func leadingCoords(rest string) (lead []uint32, ok bool) {
+	after, found := strings.CutPrefix(rest, "c/")
+	if !found {
+		return nil, strings.HasPrefix("c/", rest)
+	}
+	segs := strings.Split(after, "/")
+	for _, s := range segs[:len(segs)-1] {
+		v, err := strconv.ParseUint(s, 10, 32)
+		if err != nil {
+			return nil, false
+		}
+		lead = append(lead, uint32(v))
+	}
+	return lead, true
 }
 
 // chunkKey formats the store key of a chunk: "<path>/c/<i>/<j>".
