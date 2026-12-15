@@ -370,11 +370,11 @@ func (st *Store) Size(ctx context.Context, key string) (int64, error) {
 
 // Set writes a value: "…/zarr.json" creates or updates a node, chunk keys
 // store encoded chunk bytes (like upstream's IcechunkStore.set). The
-// session must be writable.
+// session must be writable. Other keys fail with ErrInvalidKey.
 func (st *Store) Set(ctx context.Context, key string, value []byte) error {
 	k, err := parseKey(key)
 	if err != nil {
-		return err
+		return fmt.Errorf("%w: %q is neither a zarr.json nor a chunk key of the default encoding", ErrInvalidKey, key)
 	}
 	if k.metadata {
 		return st.s.SetMetadata(ctx, k.path, value)

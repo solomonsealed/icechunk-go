@@ -32,7 +32,10 @@ library; see
   Zarr key/value view (`Store`) using upstream's key layout. Besides
   upstream's listings, `Store.WalkKeys` yields keys by string prefix as it
   finds them, reading only the manifests that can hold matching chunks, so
-  a caller can stop early with bounded memory.
+  a caller can stop early with bounded memory. `icezarr.NewStore` makes a
+  session a zarr-go store, as icechunk-python's `session.store` is a
+  zarr-python store, so zarr-go's own `OpenArray`, `CreateArray`, groups,
+  `Append`, `Resize` and `SetAttributes` work on a repository.
   Arrays come from [zarr-go](https://github.com/solomonsealed/zarr-go): every
   zarr-python data type and codec (plus the zarr-extensions types such as
   bfloat16 and float8), sharding with partial reads and writes, regular and
@@ -199,6 +202,23 @@ err = arr.Write(ctx, []uint64{0, 0, 0}, day)
 id, err := s.Commit(ctx, "add day 0", &icechunk.CommitOptions{Rebase: true})
 err = repo.CreateTag(ctx, "v1", id)
 ```
+
+Through zarr-go's own API, with the session as its store
+(`github.com/solomonsealed/icechunk-go/icezarr`):
+
+```go
+s, err := repo.WritableSession(ctx, "main")
+temp, err := zarr.OpenArray(ctx, icezarr.NewStore(s), "temperature", nil)
+err = temp.Append(ctx, day, 0)                                       // grows time, writes the day
+err = temp.SetAttributes(ctx, map[string]any{"units": "degC", "updated": today})
+id, err := s.Commit(ctx, "add a day", nil)
+```
+
+Arrays opened this way are bound to their path, as zarr-python's are;
+`Session.OpenArray`'s are bound to their node and fail once it is replaced.
+Two sessions appending along one axis at once pick the same offset, so the
+second commit conflicts, even with `Rebase`: open a new session and append
+again.
 
 Manifest splitting, so that no manifest holds more than 64 × 64 chunks of
 an array with dimensions named lat and lon:
@@ -417,10 +437,17 @@ open an issue, which is worth doing for anything long-lived.
   documents older zarr-python releases stored: the repairs zarr-python 3.4.1
   stores before writing, the chunk grids upstream refuses and the chunk key
   encodings it cannot address). `TestWriterScenarios` runs each
-  with the Go writer and compares every step's outcome and a canonical
+  with the Go writer, and again through zarr-go on an `icezarr` store as
+  `scenario.py` runs it through zarr-python on `session.store`, and
+  compares every step's outcome and a canonical
   description of the result (values, chunk bytes for deterministic codecs,
   inline/native placement, keys, manifest extents, history, refs, ops log)
   with icechunk-python's run of the same steps (`testdata/writer/expected`).
+- The zarr-go store (`icezarr`): every array of the fixtures reads through
+  zarr-go as through `Session.OpenArray`, whole and in part, groups and
+  attributes are found as the session lists them, and values, byte ranges,
+  missing keys and listings by every prefix match zarr-go's `MemoryStore`
+  holding the same keys.
 - Object metadata and storage classes on S3: `TestWriteToS3` and
   `testdata/check_s3_objects.py` write the same repository with Go and
   icechunk-python to an S3 endpoint (e.g. a local `moto_server`), require

@@ -43,6 +43,7 @@ import (
 	"time"
 
 	icechunk "github.com/solomonsealed/icechunk-go"
+	"github.com/solomonsealed/icechunk-go/icezarr"
 	"github.com/solomonsealed/icechunk-go/serve"
 	"github.com/solomonsealed/icechunk-go/storage"
 	zarr "github.com/solomonsealed/zarr-go"
@@ -227,13 +228,14 @@ func category(err error) string {
 	case errors.Is(err, icechunk.ErrNoChanges), errors.Is(err, icechunk.ErrReadOnlySession),
 		errors.Is(err, icechunk.ErrCannotDeleteMain):
 		return "error:session"
-	case errors.Is(err, icechunk.ErrAlreadyExists):
+	case errors.Is(err, icechunk.ErrAlreadyExists), errors.Is(err, zarr.ErrExists):
 		return "error:exists"
 	case errors.Is(err, icechunk.ErrRefNotFound), errors.Is(err, icechunk.ErrSnapshotNotFound),
-		errors.Is(err, icechunk.ErrNodeNotFound), errors.Is(err, icechunk.ErrNotAnArray):
+		errors.Is(err, icechunk.ErrNodeNotFound), errors.Is(err, icechunk.ErrNotAnArray),
+		errors.Is(err, zarr.ErrNotFound):
 		return "error:not_found"
 	case errors.Is(err, icechunk.ErrInvalidChunkCoords), errors.Is(err, icechunk.ErrNoVirtualContainer),
-		errors.Is(err, icechunk.ErrInvalidMetadata):
+		errors.Is(err, icechunk.ErrInvalidMetadata), errors.Is(err, icechunk.ErrInvalidKey):
 		return "error:invalid"
 	case errors.Is(err, icechunk.ErrRepositoryNotOnline):
 		return "error:read_only"
@@ -388,6 +390,126 @@ func (r *goRunner) do(ctx context.Context, st step) error {
 		return s.DeleteNode(ctx, path)
 	}
 	return fmt.Errorf("scenario error: unknown op %q", st.Op)
+}
+
+// zarrRunner runs steps as scenario.py runs them with zarr-python on
+// session.store: zarr-go on an icezarr store creates groups and arrays and
+// writes regions, and the store's keys do the rest. Repository steps, and
+// virtual refs (which zarr has no call for), are the Go writer's.
+type zarrRunner struct{ *goRunner }
+
+func (r zarrRunner) apply(ctx context.Context, st step) (outcome string, err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			err = fmt.Errorf("panic: %v", p)
+			outcome = "error:panic"
+		}
+	}()
+	err = r.do(ctx, st)
+	return category(err), err
+}
+
+func (r zarrRunner) do(ctx context.Context, st step) error {
+	switch st.Op {
+	case "create_group", "create_array", "set_metadata", "update_attributes", "set_shape",
+		"write", "delete_chunk", "set_chunk", "delete_node":
+	default:
+		return r.goRunner.do(ctx, st)
+	}
+	s := r.sessions[st.Session]
+	if s == nil {
+		return fmt.Errorf("scenario error: no session %q", st.Session)
+	}
+	store := icezarr.NewStore(s)
+	path := strings.Trim(st.Path, "/")
+	key := func(name string) string { // scenario.py's key_of
+		if path == "" {
+			return name
+		}
+		return path + "/" + name
+	}
+	chunkKey := func() string {
+		segs := []string{"c"}
+		for _, c := range st.Coords {
+			segs = append(segs, fmt.Sprint(c))
+		}
+		return key(strings.Join(segs, "/"))
+	}
+	switch st.Op {
+	case "create_group":
+		_, err := zarr.CreateGroup(ctx, store, path, zarr.GroupSpec{Attributes: st.Attributes}, nil)
+		return err
+	case "create_array":
+		spec, err := goArraySpec(st.Spec)
+		if err != nil {
+			return err
+		}
+		_, err = zarr.CreateArray(ctx, store, path, spec, nil)
+		return err
+	case "set_metadata":
+		return store.Set(ctx, key("zarr.json"), st.ZarrJSON)
+	case "update_attributes", "set_shape":
+		raw, ok, err := store.Get(ctx, key("zarr.json"), zarr.ByteRange{})
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return fmt.Errorf("%w: %s", icechunk.ErrNodeNotFound, st.Path)
+		}
+		var doc map[string]any
+		if err := decodeJSON(raw, &doc); err != nil {
+			return err
+		}
+		if st.Op == "update_attributes" {
+			doc["attributes"] = st.Attributes
+		} else {
+			doc["shape"] = st.Shape
+		}
+		if raw, err = json.Marshal(doc); err != nil {
+			return err
+		}
+		return store.Set(ctx, key("zarr.json"), raw)
+	case "write":
+		arr, err := zarr.OpenArray(ctx, store, path, nil)
+		if err != nil {
+			return err
+		}
+		var nd *zarr.NDArray
+		switch {
+		case st.Fill:
+			raw, _, err := store.Get(ctx, key("zarr.json"), zarr.ByteRange{})
+			if err != nil {
+				return err
+			}
+			nd, err = fillND(ctx, raw, st.Start, st.Shape)
+			if err != nil {
+				return err
+			}
+		case st.NaN:
+			nd, err = nanND(arr.DataType(), st.Shape)
+		default:
+			nd, err = genND(arr.DataType(), st.Shape, st.Seed)
+		}
+		if err != nil {
+			return err
+		}
+		return arr.Write(ctx, st.Start, nd)
+	case "delete_chunk":
+		return store.Delete(ctx, chunkKey())
+	case "set_chunk":
+		return store.Set(ctx, chunkKey(), rawBytes(st.Seed, st.Size))
+	}
+	// delete_node: zarr-python's Store.delete_dir, every key below the path.
+	keys, err := store.List(ctx, key(""))
+	if err != nil {
+		return err
+	}
+	for _, k := range keys {
+		if err := store.Delete(ctx, k); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // splitRules converts split_sizes, as upstream serializes them, to split
@@ -1090,14 +1212,18 @@ type runner interface {
 	apply(ctx context.Context, st step) (string, error)
 }
 
-// runGo runs every step with the Go library writer, or through the HTTP
-// write endpoints (writer "http"), in a new repository.
+// runGo runs every step with the Go library writer, through zarr-go on an
+// icezarr store (writer "icezarr"), or through the HTTP write endpoints
+// (writer "http"), in a new repository.
 func runGo(t *testing.T, name string, sc scenario, dir string, steps []step, writer string) ([]string, []error) {
 	t.Helper()
 	ctx := context.Background()
 	createRepo(t, name, sc, dir)
 	var r runner = newGoRunner(t, dir)
-	if writer == "http" {
+	switch writer {
+	case "icezarr":
+		r = zarrRunner{newGoRunner(t, dir)}
+	case "http":
 		r = newHTTPRunner(t, dir)
 	}
 	outcomes, errs := make([]string, len(steps)), make([]error, len(steps))
@@ -1139,14 +1265,15 @@ func repeat(s string, n int) []string {
 	return out
 }
 
-// TestWriterScenarios runs every scenario with the Go writer (and the
-// HTTP-compatible ones through the write endpoints too) and compares step
-// outcomes and the repository the Go reader reads back with what
-// icechunk-python produced from the same steps.
+// TestWriterScenarios runs every scenario with the Go writer, and through
+// zarr-go on an icezarr store as scenario.py runs it through zarr-python
+// on session.store (and the HTTP-compatible ones through the write
+// endpoints too), and compares step outcomes and the repository the Go
+// reader reads back with what icechunk-python produced from the same steps.
 func TestWriterScenarios(t *testing.T) {
 	scenarios, names := loadScenarios(t)
 	for _, name := range names {
-		writers := []string{"go"}
+		writers := []string{"go", "icezarr"}
 		if scenarios[name].HTTP {
 			writers = append(writers, "http")
 		}

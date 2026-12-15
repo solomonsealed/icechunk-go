@@ -20,6 +20,11 @@ var (
 	ErrNotAnArray = errors.New("icechunk: node is not an array")
 	// ErrKeyNotFound is returned by Store for Zarr keys that do not exist.
 	ErrKeyNotFound = errors.New("icechunk: key not found")
+	// ErrInvalidKey is returned by Store.Set for keys Icechunk cannot hold:
+	// neither a zarr.json nor a chunk key of the "default" encoding with
+	// separator "/" (such as Zarr v2 metadata, or the chunk keys of other
+	// encodings), as upstream's store refuses them.
+	ErrInvalidKey = errors.New("icechunk: invalid key")
 	// ErrNoVirtualContainer means a virtual chunk's location matches none of
 	// the configured virtual chunk containers.
 	ErrNoVirtualContainer = errors.New("icechunk: no virtual chunk container configured for location")
