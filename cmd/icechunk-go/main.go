@@ -113,7 +113,7 @@ func main() {
 
 	switch cmd {
 	case "info":
-		info(ctx, repo)
+		info(ctx, os.Stdout, repo)
 	case "log":
 		sess := session(ctx, repo, *ref)
 		i := 0
@@ -217,37 +217,45 @@ func session(ctx context.Context, repo *icechunk.Repository, ref string) *icechu
 	return s
 }
 
-func info(ctx context.Context, repo *icechunk.Repository) {
-	fmt.Printf("spec version: %d\n", repo.SpecVersion())
-	if repo.SpecVersion() >= 2 {
-		ri, err := repo.RepoInfo(ctx)
-		check(err)
-		fmt.Printf("written by:   %s\nstatus:       %s\nsnapshots:    %d\n", ri.Implementation, ri.Status.Availability, len(ri.Snapshots))
+func info(ctx context.Context, w io.Writer, repo *icechunk.Repository) {
+	fmt.Fprintf(w, "spec version: %d\n", repo.SpecVersion())
+	if repo.SpecVersion() < 2 {
+		// Spec v1 keeps each ref in its own file: list them, then read each.
+		for _, kind := range []struct {
+			name   string
+			list   func(context.Context) ([]string, error)
+			lookup func(context.Context, string) (icechunk.SnapshotID, error)
+		}{{"branches", repo.ListBranches, repo.LookupBranch}, {"tags", repo.ListTags, repo.LookupTag}} {
+			names, err := kind.list(ctx)
+			if err != nil {
+				fmt.Fprintf(w, "%s: (%v)\n", kind.name, err)
+				continue
+			}
+			fmt.Fprintf(w, "%s:\n", kind.name)
+			for _, name := range names {
+				id, err := kind.lookup(ctx, name)
+				check(err)
+				fmt.Fprintf(w, "  %-24s %s\n", name, id)
+			}
+		}
+		return
 	}
-	for _, kind := range []struct {
-		name   string
-		list   func(context.Context) ([]string, error)
-		lookup func(context.Context, string) (icechunk.SnapshotID, error)
-	}{{"branches", repo.ListBranches, repo.LookupBranch}, {"tags", repo.ListTags, repo.LookupTag}} {
-		names, err := kind.list(ctx)
-		if err != nil {
-			fmt.Printf("%s: (%v)\n", kind.name, err)
-			continue
-		}
-		fmt.Printf("%s:\n", kind.name)
-		for _, name := range names {
-			id, err := kind.lookup(ctx, name)
-			check(err)
-			fmt.Printf("  %-24s %s\n", name, id)
-		}
+	// The repo info file holds all of this: read it once, so that the refs
+	// and config are from the same moment.
+	ri, err := repo.RepoInfo(ctx)
+	check(err)
+	fmt.Fprintf(w, "written by:   %s\nstatus:       %s\nsnapshots:    %d\n", ri.Implementation, ri.Status.Availability, len(ri.Snapshots))
+	fmt.Fprintf(w, "branches:\n")
+	for _, name := range ri.BranchNames() {
+		fmt.Fprintf(w, "  %-24s %s\n", name, ri.Branches[name])
 	}
-	if repo.SpecVersion() >= 2 {
-		cfg, err := repo.Config(ctx)
-		check(err)
-		if cfg != nil {
-			b, _ := json.MarshalIndent(cfg, "", "  ")
-			fmt.Printf("config: %s\n", b)
-		}
+	fmt.Fprintf(w, "tags:\n")
+	for _, name := range ri.TagNames() {
+		fmt.Fprintf(w, "  %-24s %s\n", name, ri.Tags[name])
+	}
+	if ri.Config != nil {
+		b, _ := json.MarshalIndent(ri.Config, "", "  ")
+		fmt.Fprintf(w, "config: %s\n", b)
 	}
 }
 
