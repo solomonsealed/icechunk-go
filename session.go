@@ -145,6 +145,12 @@ type ChunkEntry struct {
 // ChunkRefs yields every written chunk of the array at path. Each manifest's
 // refs come out in coordinate order.
 func (s *Session) ChunkRefs(ctx context.Context, path string) iter.Seq2[ChunkEntry, error] {
+	return s.chunkRefs(ctx, path, nil)
+}
+
+// chunkRefs is ChunkRefs, skipping the manifests that hold no chunk whose
+// leading coordinates are lead.
+func (s *Session) chunkRefs(ctx context.Context, path string, lead []uint32) iter.Seq2[ChunkEntry, error] {
 	return func(yield func(ChunkEntry, error) bool) {
 		n, err := s.arrayNode(path)
 		if err != nil {
@@ -169,6 +175,9 @@ func (s *Session) ChunkRefs(ctx context.Context, path string) iter.Seq2[ChunkEnt
 		if !isNew {
 			for i := range n.Array.Manifests {
 				mr := &n.Array.Manifests[i]
+				if !mr.contains(lead) {
+					continue
+				}
 				m, err := s.repo.manifest(s.repo.reqArray(ctx, n.Path), mr.ID)
 				if err != nil {
 					yield(ChunkEntry{}, err)
