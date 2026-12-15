@@ -43,7 +43,8 @@ library; see
 - **Storage backends**: local files and memory (`storage`); plain HTTP(S) and
   S3-compatible APIs with SigV4 for AWS, R2, MinIO, GCS interop and Tigris
   (`storage/httpstore`); R2 bindings and the Workers `fetch` API
-  (`cfworker`).
+  (`cfworker`). `storage.WithPrefix` roots any of them at a prefix, keeping
+  what it can do (writes, copies, modification times).
 - **Request attribution**, as in icechunk 2.3: every request names itself in
   its `User-Agent` header, with the array path and chunk coordinates it is
   for and the optional `Options.Attribution` labels (client, workload,
@@ -380,6 +381,13 @@ open an issue, which is worth doing for anything long-lived.
 - `testdata/check_http.py` compares zarr-python reading through the HTTP
   service (native or the Worker) with icechunk-python reading the repository
   directly.
+- Storage backends: `internal/storagetest` checks memory, local files and
+  the S3 store (against a fake S3), each directly and behind `WithPrefix`,
+  for the same answers to missing keys, ranges, conditional reads and
+  writes, deletion, listing, copies and modification times. Memory compares
+  `IfMatch` with an object's version and `IfUnmodifiedSince` with when it
+  was written, as object stores do; local files have no ETag, as upstream's
+  local storage has none.
 - Writer: every repo info file in the fixtures survives a parse/encode round
   trip unchanged; concurrent writers (memory, local files, fake S3, R2 in
   `wrangler dev`) lose no commits; `testdata/check_go_writer.py` has

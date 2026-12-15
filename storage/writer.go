@@ -146,11 +146,13 @@ func (l *Local) LastModified(ctx context.Context, key string) (time.Time, error)
 	return st.ModTime(), nil
 }
 
-// Delete implements Writer.
+// Delete implements Writer. The key's version counter is kept, so that an
+// object written there again gets a new version.
 func (m *Memory) Delete(ctx context.Context, key string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	delete(m.objects, key)
+	delete(m.modTimes, key)
 	return nil
 }
 

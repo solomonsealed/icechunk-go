@@ -26,6 +26,7 @@ import (
 	"time"
 
 	icechunk "github.com/solomonsealed/icechunk-go"
+	"github.com/solomonsealed/icechunk-go/internal/storagetest"
 	"github.com/solomonsealed/icechunk-go/storage"
 	"github.com/solomonsealed/icechunk-go/storage/httpstore"
 	zarr "github.com/solomonsealed/zarr-go"
@@ -205,10 +206,19 @@ func TestHTTPStoreVerifiesChecksumsItself(t *testing.T) {
 // AK/SK: it verifies SigV4 signatures, refusing unsigned x-amz-* headers as
 // S3 does, and keeps each object's storage class and user metadata.
 type fakeS3 struct {
-	mu      sync.Mutex
-	objects map[string][]byte
-	attrs   map[string]http.Header // x-amz-storage-class and x-amz-meta-* of each object
-	puts    []fakePut
+	mu       sync.Mutex
+	objects  map[string][]byte
+	attrs    map[string]http.Header // x-amz-storage-class and x-amz-meta-* of each object
+	modTimes map[string]time.Time   // when each object was written, for Last-Modified
+	puts     []fakePut
+}
+
+// stored records that key was written now.
+func (f *fakeS3) stored(key string) {
+	if f.modTimes == nil {
+		f.modTimes = map[string]time.Time{}
+	}
+	f.modTimes[key] = time.Now()
 }
 
 // fakePut records a PUT: its key, the storage class and user metadata it
@@ -310,7 +320,7 @@ func (f *fakeS3) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		for k, v := range f.attrs[key] {
 			w.Header()[k] = v
 		}
-		http.ServeContent(w, r, key, time.Time{}, bytes.NewReader(cur))
+		http.ServeContent(w, r, key, f.modTimes[key], bytes.NewReader(cur))
 	case "PUT":
 		if src := r.Header.Get("X-Amz-Copy-Source"); src != "" {
 			// CopyObject keeps the source's metadata; the storage class is
@@ -335,6 +345,7 @@ func (f *fakeS3) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				attrs.Set("X-Amz-Storage-Class", c)
 			}
 			f.objects[key] = slices.Clone(data)
+			f.stored(key)
 			if f.attrs == nil {
 				f.attrs = map[string]http.Header{}
 			}
@@ -358,6 +369,7 @@ func (f *fakeS3) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		f.objects[key] = body
+		f.stored(key)
 		attrs := http.Header{}
 		for k, v := range r.Header {
 			if lk := strings.ToLower(k); lk == "x-amz-storage-class" || strings.HasPrefix(lk, "x-amz-meta-") {
@@ -372,8 +384,18 @@ func (f *fakeS3) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("ETag", f.etag(body))
 	case "DELETE":
 		delete(f.objects, key)
+		delete(f.modTimes, key)
 		w.WriteHeader(http.StatusNoContent)
 	}
+}
+
+// TestS3Contract runs the storage contract checks on the S3 store, against
+// fakeS3.
+func TestS3Contract(t *testing.T) {
+	srv := httptest.NewServer(&fakeS3{objects: map[string][]byte{}})
+	defer srv.Close()
+	st := httpstore.NewS3(storage.S3Config{Bucket: "bucket", Prefix: "repo", Endpoint: srv.URL, AccessKeyID: "AK", SecretAccessKey: "SK"}, nil)
+	storagetest.Run(t, st, storagetest.Options{})
 }
 
 // The S3 store can host a repository written by the Go writer.
