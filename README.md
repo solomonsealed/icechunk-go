@@ -431,6 +431,15 @@ ICECHUNK_S3_ENDPOINT=http://localhost:5555 ICECHUNK_S3_BUCKET=icechunk-check go 
 python testdata/check_s3_objects.py http://localhost:5555 icechunk-check
 ```
 
+[CI](.github/workflows/ci.yml) runs on every push and pull request. It runs
+`go vet`, `gofmt`, `go mod tidy -diff` and `go test -race ./...` on Linux and
+macOS, then the `cfworker` and `internal/conformance` tests under Node (as
+Workers run them), and the `js/wasm` and Windows builds. A separate job
+compares with a live icechunk-python, with `ICECHUNK_STRICT=1`: `TestPython*`,
+`TestWriterScenariosLive`, the Go-writer checks and the S3 check against
+`moto_server`. Regenerating fixtures, re-recording, `check_http.py` and R2
+under `wrangler dev` stay manual.
+
 ## License
 
 Apache License 2.0, as upstream; see [`LICENSE`](LICENSE). The schemas in
