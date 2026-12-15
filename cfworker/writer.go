@@ -19,7 +19,7 @@ func (r *R2) GetVersion(ctx context.Context, key string) ([]byte, string, error)
 	if err := r.check(); err != nil {
 		return nil, "", err
 	}
-	obj, err := Await(ctx, r.bucket.Call("get", r.prefix+key))
+	obj, err := r.call(ctx, "get", r.prefix+key)
 	if err != nil {
 		return nil, "", fmt.Errorf("r2: get %s: %w", key, err)
 	}
@@ -67,7 +67,7 @@ func (r *R2) Put(ctx context.Context, key string, data []byte, opts *storage.Put
 		}
 	}
 	writeID := s3req.ConditionalWriteID(opts)
-	obj, err := Await(ctx, r.bucket.Call("put", r.prefix+key, toUint8Array(data), o))
+	obj, err := r.call(ctx, "put", r.prefix+key, toUint8Array(data), o)
 	if err != nil {
 		if writeID != "" {
 			if v, ours, rerr := r.readBack(ctx, key, writeID); rerr != nil || ours {
@@ -90,7 +90,7 @@ func (r *R2) Put(ctx context.Context, key string, data []byte, opts *storage.Put
 // readBack reads key's write id after an ambiguous conditional write: ours
 // reports that the object holds writeID, with version its ETag.
 func (r *R2) readBack(ctx context.Context, key, writeID string) (version string, ours bool, err error) {
-	obj, err := Await(ctx, r.bucket.Call("head", r.prefix+key))
+	obj, err := r.call(ctx, "head", r.prefix+key)
 	if err != nil {
 		return "", false, fmt.Errorf("r2: reading back %s: %w", key, err)
 	}
@@ -112,22 +112,13 @@ func (r *R2) Delete(ctx context.Context, key string) error {
 	if err := r.check(); err != nil {
 		return err
 	}
-	_, err := Await(ctx, r.bucket.Call("delete", r.prefix+key))
+	_, err := r.call(ctx, "delete", r.prefix+key)
 	return err
-}
-
-// fetchBody performs a request with a body (nil for none).
-func fetchBody(ctx context.Context, r s3req.Request, body []byte) (response, error) {
-	return fetchWith(ctx, r, nil, body)
 }
 
 // GetVersion implements storage.Writer: the version is the object's ETag.
 func (s *S3) GetVersion(ctx context.Context, key string) ([]byte, string, error) {
-	r, err := s3req.Get(&s.cfg, key, nil, time.Now())
-	if err != nil {
-		return nil, "", err
-	}
-	resp, err := fetch(ctx, r, nil)
+	resp, err := fetch(ctx, func() (s3req.Request, error) { return s3req.Get(&s.cfg, key, nil, time.Now()) }, nil, nil)
 	if err != nil {
 		return nil, "", fmt.Errorf("fetch %s: %w", key, err)
 	}
@@ -143,14 +134,12 @@ func (s *S3) GetVersion(ctx context.Context, key string) ([]byte, string, error)
 
 // Put implements storage.Writer with a SigV4-signed PutObject. As
 // httpstore.S3.Put, a conditional write stamped with a write id reads the
-// object back when it fails with a failed condition or a transport error.
+// object back when it fails with a failed condition, a transport error or a
+// throttled answer, which covers a throttled write retried after it had
+// landed.
 func (s *S3) Put(ctx context.Context, key string, data []byte, opts *storage.PutOptions) (string, error) {
-	r, err := s3req.Put(&s.cfg, key, data, opts, time.Now())
-	if err != nil {
-		return "", err
-	}
 	writeID := s3req.ConditionalWriteID(opts)
-	resp, err := fetchBody(ctx, r, data)
+	resp, err := fetch(ctx, func() (s3req.Request, error) { return s3req.Put(&s.cfg, key, data, opts, time.Now()) }, nil, data)
 	if err != nil {
 		if writeID != "" {
 			if v, ours, rerr := s.readBack(ctx, key, writeID); rerr != nil || ours {
@@ -160,7 +149,7 @@ func (s *S3) Put(ctx context.Context, key string, data []byte, opts *storage.Put
 		return "", fmt.Errorf("fetch PUT %s: %w", key, err)
 	}
 	v, err := s3req.CheckPut(key, resp.status, resp.body, resp.etag)
-	if errors.Is(err, storage.ErrPreconditionFailed) && writeID != "" {
+	if writeID != "" && (errors.Is(err, storage.ErrPreconditionFailed) || errors.Is(err, storage.ErrThrottled)) {
 		if v, ours, rerr := s.readBack(ctx, key, writeID); rerr != nil || ours {
 			return v, rerr
 		}
@@ -171,11 +160,7 @@ func (s *S3) Put(ctx context.Context, key string, data []byte, opts *storage.Put
 // readBack reads key's write id after an ambiguous conditional write (see
 // s3req.ReadBack).
 func (s *S3) readBack(ctx context.Context, key, writeID string) (string, bool, error) {
-	r, err := s3req.Head(&s.cfg, key, time.Now())
-	if err != nil {
-		return "", false, err
-	}
-	resp, err := fetchBody(ctx, r, nil)
+	resp, err := fetch(ctx, func() (s3req.Request, error) { return s3req.Head(&s.cfg, key, time.Now()) }, nil, nil)
 	if err != nil {
 		return "", false, fmt.Errorf("s3: reading back %s: %w", key, err)
 	}
@@ -184,11 +169,7 @@ func (s *S3) readBack(ctx context.Context, key, writeID string) (string, bool, e
 
 // Copy implements storage.Copier with CopyObject.
 func (s *S3) Copy(ctx context.Context, src, dst string, opts *storage.PutOptions) (string, error) {
-	r, err := s3req.Copy(&s.cfg, src, dst, opts, time.Now())
-	if err != nil {
-		return "", err
-	}
-	resp, err := fetchBody(ctx, r, nil)
+	resp, err := fetch(ctx, func() (s3req.Request, error) { return s3req.Copy(&s.cfg, src, dst, opts, time.Now()) }, nil, nil)
 	if err != nil {
 		return "", fmt.Errorf("fetch copy %s: %w", dst, err)
 	}
@@ -197,16 +178,12 @@ func (s *S3) Copy(ctx context.Context, src, dst string, opts *storage.PutOptions
 
 // Delete implements storage.Writer.
 func (s *S3) Delete(ctx context.Context, key string) error {
-	r, err := s3req.Delete(&s.cfg, key, time.Now())
-	if err != nil {
-		return err
-	}
-	resp, err := fetchBody(ctx, r, nil)
+	resp, err := fetch(ctx, func() (s3req.Request, error) { return s3req.Delete(&s.cfg, key, time.Now()) }, nil, nil)
 	if err != nil {
 		return err
 	}
 	if resp.status != 200 && resp.status != 204 && resp.status != 404 {
-		return fmt.Errorf("s3: DELETE %s: status %d", key, resp.status)
+		return s3req.MarkThrottled(fmt.Errorf("s3: DELETE %s: status %d", key, resp.status), resp.status)
 	}
 	return nil
 }
@@ -216,7 +193,7 @@ func (r *R2) LastModified(ctx context.Context, key string) (time.Time, error) {
 	if err := r.check(); err != nil {
 		return time.Time{}, err
 	}
-	obj, err := Await(ctx, r.bucket.Call("head", r.prefix+key))
+	obj, err := r.call(ctx, "head", r.prefix+key)
 	if err != nil {
 		return time.Time{}, fmt.Errorf("r2: head %s: %w", key, err)
 	}
@@ -228,11 +205,7 @@ func (r *R2) LastModified(ctx context.Context, key string) (time.Time, error) {
 
 // LastModified implements storage.ModTimer with HeadObject.
 func (s *S3) LastModified(ctx context.Context, key string) (time.Time, error) {
-	r, err := s3req.Head(&s.cfg, key, time.Now())
-	if err != nil {
-		return time.Time{}, err
-	}
-	resp, err := fetchBody(ctx, r, nil)
+	resp, err := fetch(ctx, func() (s3req.Request, error) { return s3req.Head(&s.cfg, key, time.Now()) }, nil, nil)
 	if err != nil {
 		return time.Time{}, err
 	}

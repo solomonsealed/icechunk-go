@@ -152,6 +152,17 @@ library; see
   the object holds that id. Repo info backups are server-side copies where
   the store supports them (S3 `CopyObject`, conditional on the version
   read), keeping the original's metadata.
+- Requests the store throttles are retried, as upstream's S3 client does:
+  HTTP 408, 429 (R2's answer to more than one write a second to a key),
+  499 and 5xx, `CopyObject` errors with a throttling code in a 200
+  response, and the R2 binding's errors 10001, 10043 and 10058. Retries
+  follow the repository's `storage.retries`, persisted and overridden by
+  `Options.StorageSettings.Retries` (upstream's defaults: 10 tries, waiting
+  a random fraction of 100 ms, doubled at each retry up to 3 min). Each try
+  is signed anew, and a retried repo info write that had in fact landed is
+  recognised by its write id. Once the tries run out, the error wraps
+  `storage.ErrThrottled`. Storages used without a repository retry with
+  upstream's defaults, or as `storage.WithRetries` sets on the context.
 
 ## Library usage
 
@@ -334,11 +345,12 @@ icechunk-go tag    ./repo v1 main
   included) are created, but writes through `zarr.Array` to them fail, as
   zarr-python's do on upstream. Go still reads and writes their chunks by
   coordinates.
-- Of the repository's storage settings, only the storage classes and
-  `unsafe_use_metadata` apply. Writes are always conditional
-  (`unsafe_use_conditional_*` are ignored), never multipart, and their
-  concurrency, retry and timeout settings are not used (the repo info
-  update retries of `repo_update_retries` are). R2 bindings cannot
+- Of the repository's storage settings, only the storage classes,
+  `unsafe_use_metadata` and `retries` apply. Writes are always conditional
+  (`unsafe_use_conditional_*` are ignored), never multipart, and the
+  concurrency and timeout settings are not used. Requests that get no
+  response at all (a reset connection, a timeout) are not retried, where
+  upstream's client retries some. R2 bindings cannot
   copy objects, so repo info backups there are written anew, with the
   metadata of a repo info file.
 - Concurrent writers on local files must all be icechunk-go, on one machine.
@@ -453,6 +465,12 @@ open an issue, which is worth doing for anything long-lived.
   icechunk-python to an S3 endpoint (e.g. a local `moto_server`), require
   every kind of object to carry the same storage class and metadata, and
   have each commit on top of the other's repository.
+- Throttling: the S3 store (against a fake S3), the R2 binding and
+  fetch-based S3 (against fakes, under Node) retry what the store throttles
+  and nothing else, re-signing each try, and recognise a retried
+  conditional write that had landed; a commit gets past 429s on its repo
+  info write, and with one try fails with `storage.ErrThrottled`, leaving
+  the branch where it was. Not yet run against R2 itself.
   With `ICECHUNK_PYTHON` set, `TestWriterScenariosLive` also has
   icechunk-python read every Go-written repository, transaction logs and
   the whole ops log included, and interleaves the Go library, the HTTP

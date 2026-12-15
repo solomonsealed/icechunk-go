@@ -182,8 +182,10 @@ func truncateMiddle(value string, limit int) string {
 
 // req returns ctx for a request about no array in particular (snapshots,
 // transaction logs, the repo info file, refs), unless the caller already
-// attributed it to an array or chunk.
+// attributed it to an array or chunk. Like reqArray and reqChunk, it sets
+// the retries of the repository's storage settings.
 func (r *Repository) req(ctx context.Context) context.Context {
+	ctx = r.withRetries(ctx)
 	if storage.UserAgent(ctx) != "" {
 		return ctx
 	}
@@ -192,10 +194,10 @@ func (r *Repository) req(ctx context.Context) context.Context {
 
 // reqArray returns ctx for a request about the array at path (manifests).
 func (r *Repository) reqArray(ctx context.Context, path string) context.Context {
-	return storage.WithUserAgent(ctx, r.labels.userAgent(strings.TrimPrefix(path, "/"), true, nil, false))
+	return storage.WithUserAgent(r.withRetries(ctx), r.labels.userAgent(strings.TrimPrefix(path, "/"), true, nil, false))
 }
 
 // reqChunk returns ctx for a request about one chunk of the array at path.
 func (r *Repository) reqChunk(ctx context.Context, path string, coords []uint32) context.Context {
-	return storage.WithUserAgent(ctx, r.labels.userAgent(strings.TrimPrefix(path, "/"), true, coords, true))
+	return storage.WithUserAgent(r.withRetries(ctx), r.labels.userAgent(strings.TrimPrefix(path, "/"), true, coords, true))
 }

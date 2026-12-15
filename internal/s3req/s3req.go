@@ -11,6 +11,7 @@ import (
 	"encoding/xml"
 	"fmt"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -260,6 +261,46 @@ func SliceRange(body []byte, opts *storage.GetOptions) ([]byte, error) {
 	return body[r.Offset : r.Offset+r.Length], nil
 }
 
+// Throttled reports whether a response status asks for the request to be
+// tried again later, as upstream's S3 client retries: 408, 429 (R2's answer
+// to more than one write a second to a key), 499, and any 5xx (S3's SlowDown
+// is a 503).
+func Throttled(status int) bool {
+	return status == 408 || status == 429 || status == 499 || status >= 500
+}
+
+// throttledCodes are the S3 error codes that mean "try again" to upstream,
+// and R2's for its per-key write limit.
+var throttledCodes = []string{"InternalError", "ServiceUnavailable", "SlowDown", "RequestLimitExceeded", "Throttling", "ThrottlingException", "TooManyRequests"}
+
+// ThrottledResponse reports whether the response to r asks for r to be tried
+// again later: its status does (see Throttled), or r is a CopyObject that
+// failed in the body of a 200 response with a code that does.
+func ThrottledResponse(r Request, status int, body []byte) bool {
+	return Throttled(status) || status == 200 && r.Header["x-amz-copy-source"] != "" && throttledError(body)
+}
+
+// throttledError reports whether body is an S3 error whose code means "try
+// again".
+func throttledError(body []byte) bool {
+	if !bytes.Contains(body, []byte("<Error>")) {
+		return false
+	}
+	var res struct {
+		Code string `xml:"Code"`
+	}
+	return xml.Unmarshal(body, &res) == nil && slices.Contains(throttledCodes, res.Code)
+}
+
+// MarkThrottled returns err, wrapping storage.ErrThrottled too if status
+// asks for the request to be tried again later.
+func MarkThrottled(err error, status int) error {
+	if err == nil || !Throttled(status) {
+		return err
+	}
+	return fmt.Errorf("%w (%w)", err, storage.ErrThrottled)
+}
+
 // CheckStatus maps an HTTP response to the object bytes or a storage error.
 // notFound lists extra statuses meaning "missing" (S3 answers 403 for
 // missing keys when the caller may not list the bucket).
@@ -282,7 +323,7 @@ func CheckStatus(key string, status int, body []byte, opts *storage.GetOptions, 
 	if len(msg) > 300 {
 		msg = msg[:300] + "..."
 	}
-	return nil, fmt.Errorf("GET %s: status %d: %s", key, status, msg)
+	return nil, MarkThrottled(fmt.Errorf("GET %s: status %d: %s", key, status, msg), status)
 }
 
 // CheckConditions verifies a response against the conditional read options,
@@ -385,7 +426,11 @@ func CheckCopy(src, dst string, status int, body []byte) (string, error) {
 	if len(msg) > 300 {
 		msg = msg[:300] + "..."
 	}
-	return "", fmt.Errorf("copy %s to %s: status %d: %s", src, dst, status, msg)
+	err := fmt.Errorf("copy %s to %s: status %d: %s", src, dst, status, msg)
+	if Throttled(status) || status == 200 && throttledError(body) {
+		return "", fmt.Errorf("%w (%w)", err, storage.ErrThrottled)
+	}
+	return "", err
 }
 
 // Delete builds a DeleteObject request for key.
@@ -413,7 +458,7 @@ func CheckPut(key string, status int, body []byte, etag string) (string, error) 
 	if len(msg) > 300 {
 		msg = msg[:300] + "..."
 	}
-	return "", fmt.Errorf("PUT %s: status %d: %s", key, status, msg)
+	return "", MarkThrottled(fmt.Errorf("PUT %s: status %d: %s", key, status, msg), status)
 }
 
 // metadataPrefix starts the headers that carry an object's user metadata.
@@ -446,7 +491,7 @@ func ReadBack(key, writeID string, status int, storedID, etag string) (version s
 	case status == 404:
 		return "", false, nil
 	case status != 200:
-		return "", false, fmt.Errorf("HEAD %s: status %d, reading back a conditional write", key, status)
+		return "", false, MarkThrottled(fmt.Errorf("HEAD %s: status %d, reading back a conditional write", key, status), status)
 	case storedID != writeID:
 		return "", false, nil
 	case etag == "":
@@ -472,7 +517,7 @@ func ParseLastModified(key string, status int, header string) (time.Time, error)
 	case status == 404:
 		return time.Time{}, fmt.Errorf("%w: %s", storage.ErrNotFound, key)
 	case status != 200:
-		return time.Time{}, fmt.Errorf("HEAD %s: status %d", key, status)
+		return time.Time{}, MarkThrottled(fmt.Errorf("HEAD %s: status %d", key, status), status)
 	}
 	t, err := time.Parse(httpTimeFormat, header)
 	if err != nil {

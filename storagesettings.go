@@ -2,17 +2,21 @@ package icechunk
 
 import (
 	"cmp"
+	"context"
 	"crypto/rand"
 	"fmt"
+	"math"
 	"strconv"
+	"time"
 
 	"github.com/solomonsealed/icechunk-go/internal/format"
 	"github.com/solomonsealed/icechunk-go/storage"
 )
 
 // StorageSettings are the object store settings of a repository's
-// configuration (upstream's RepositoryConfig.storage) that the writer
-// applies: storage classes, and whether objects carry user metadata.
+// configuration (upstream's RepositoryConfig.storage) that it applies:
+// storage classes, whether objects carry user metadata, and how requests
+// the store throttles are retried.
 // Repositories apply the settings persisted in their configuration,
 // overridden field by field by those of Options.StorageSettings, as
 // upstream merges the config given to Repository.open over the persisted
@@ -35,6 +39,11 @@ type StorageSettings struct {
 	// storage.PutOptions.Metadata). Upstream persists false for
 	// repositories it creates on local files, which keep no metadata.
 	UnsafeUseMetadata *bool
+	// Retries bound how the repository's requests are retried when the
+	// store throttles them (see storage.ErrThrottled), as upstream's
+	// storage.retries. Zero fields keep the persisted value, or upstream's
+	// default: 10 tries, waits from up to 100 ms, never more than 3 min.
+	Retries storage.Retries
 }
 
 // writeSettings are the settings in effect for writes.
@@ -69,6 +78,47 @@ func resolveWriteSettings(config any, override StorageSettings) writeSettings {
 		chunksClass:   cmp.Or(s.ChunksStorageClass, s.StorageClass),
 		metadata:      s.UnsafeUseMetadata == nil || *s.UnsafeUseMetadata,
 	}
+}
+
+// resolveRetries merges override over the retries of a repository's stored
+// configuration (the "retries" of its "storage" entry). Fields set in
+// neither stay zero, for the storage's defaults (see storage.RetriesOf).
+func resolveRetries(config any, override storage.Retries) storage.Retries {
+	var r storage.Retries
+	cfg, _ := config.(map[string]any)
+	st, _ := cfg["storage"].(map[string]any)
+	if s, ok := st["retries"].(map[string]any); ok {
+		if n, ok := configUint(s["max_tries"]); ok {
+			r.MaxTries = int(min(n, math.MaxInt32))
+		}
+		r.InitialBackoff = configMillis(s["initial_backoff_ms"])
+		r.MaxBackoff = configMillis(s["max_backoff_ms"])
+	}
+	r.MaxTries = cmp.Or(override.MaxTries, r.MaxTries)
+	r.InitialBackoff = cmp.Or(override.InitialBackoff, r.InitialBackoff)
+	r.MaxBackoff = cmp.Or(override.MaxBackoff, r.MaxBackoff)
+	return r
+}
+
+// configMillis returns a duration in milliseconds of a decoded
+// configuration, 0 if there is none. A persisted 0 ms, which upstream waits
+// as no time at all, is 1 ns: a zero duration here means the default.
+func configMillis(v any) time.Duration {
+	ms, ok := configUint(v)
+	if !ok {
+		return 0
+	}
+	return max(time.Duration(min(ms, math.MaxUint32))*time.Millisecond, time.Nanosecond)
+}
+
+// withRetries returns ctx for a request of the repository, retried as its
+// storage settings say. With no retries set in them, the storage's defaults
+// apply, or those a caller set on ctx.
+func (r *Repository) withRetries(ctx context.Context) context.Context {
+	if rs := resolveRetries(r.storedConfig(), r.opts.StorageSettings.Retries); rs != (storage.Retries{}) {
+		return storage.WithRetries(ctx, rs)
+	}
+	return ctx
 }
 
 // writeSettings returns the settings in effect for the repository's writes.
