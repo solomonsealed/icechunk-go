@@ -3,8 +3,12 @@ package serve
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"net/url"
+	"reflect"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	icechunk "github.com/solomonsealed/icechunk-go"
@@ -164,5 +168,181 @@ func TestParseRange(t *testing.T) {
 		if (err != nil) != tc.wantErr || (!tc.wantErr && (off != tc.off || n != tc.n)) {
 			t.Errorf("parseRange(%q, %d) = %d, %d, %v", tc.h, tc.size, off, n, err)
 		}
+	}
+}
+
+// countingLocal is local storage that counts reads by key.
+type countingLocal struct {
+	*storage.Local
+	mu    sync.Mutex
+	reads map[string]int
+}
+
+func (c *countingLocal) Get(ctx context.Context, key string, opts *storage.GetOptions) ([]byte, error) {
+	c.mu.Lock()
+	c.reads[key]++
+	c.mu.Unlock()
+	return c.Local.Get(ctx, key, opts)
+}
+
+// The summary of a spec v2 repository reads its repo info file once, and
+// gives every branch and tag in it; a spec v1 repository's still lists and
+// looks up its refs.
+func TestSummaryReads(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		fixture   string
+		repoReads int
+	}{
+		{"upstream/test-repo-v2", 1},
+		{"upstream/test-repo-v1", 0},
+	} {
+		t.Run(tc.fixture, func(t *testing.T) {
+			st := &countingLocal{Local: storage.NewLocal("../testdata/" + tc.fixture), reads: map[string]int{}}
+			repo, err := icechunk.Open(ctx, st, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := map[string]map[string]string{"branches": {}, "tags": {}}
+			for kind, lookup := range map[string]func(context.Context, string) (icechunk.SnapshotID, error){"branches": repo.LookupBranch, "tags": repo.LookupTag} {
+				list := repo.ListBranches
+				if kind == "tags" {
+					list = repo.ListTags
+				}
+				names, err := list(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, n := range names {
+					id, err := lookup(ctx, n)
+					if err != nil {
+						t.Fatal(err)
+					}
+					want[kind][n] = id.String()
+				}
+			}
+			clear(st.reads)
+			r := get(t, &Service{Repo: repo}, "/", nil)
+			var sum struct {
+				Branches map[string]string `json:"branches"`
+				Tags     map[string]string `json:"tags"`
+			}
+			if err := json.Unmarshal(r.Body, &sum); err != nil || r.Status != 200 {
+				t.Fatalf("summary %d %s", r.Status, r.Body)
+			}
+			got := map[string]map[string]string{"branches": sum.Branches, "tags": sum.Tags}
+			if !reflect.DeepEqual(got, want) || len(want["branches"]) != 2 || len(want["tags"]) != 2 {
+				t.Errorf("summary refs %v, want %v", got, want)
+			}
+			if n := st.reads["repo"]; n != tc.repoReads {
+				t.Errorf("summary read the repo info file %d times, want %d", n, tc.repoReads)
+			}
+		})
+	}
+}
+
+// HEAD on a Zarr key answers with the status and headers GET would, plus
+// the length GET would send, without reading a native or inline chunk.
+func TestZarrHead(t *testing.T) {
+	ctx := context.Background()
+	st := &countingLocal{Local: storage.NewLocal("../testdata/upstream/test-repo-v2"), reads: map[string]int{}}
+	repo, err := icechunk.Open(ctx, st, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &Service{Repo: repo}
+	for _, target := range []string{
+		"/zarr/main/zarr.json",
+		"/zarr/main/group1/zarr.json",
+		"/zarr/main/group1/big_chunks/c/1/1", // native
+		"/zarr/main/group1/small_chunks/c/0", // inline
+		"/zarr/my-branch/group1/small_chunks/c/4",
+		"/zarr/main/group1/nope/c/0",
+		"/zarr/main/group1/big_chunks/c/x",
+		"/zarr/nope/zarr.json",
+	} {
+		for _, rng := range []string{"", "bytes=0-3", "bytes=-5", "bytes=999999-"} {
+			h := map[string]string{"range": rng}
+			g := get(t, s, target, h)
+			clear(st.reads)
+			u, _ := url.Parse(target)
+			r := s.Handle(ctx, &Request{Method: "HEAD", URL: u, Header: h})
+			want := maps.Clone(g.Header)
+			want["content-length"] = strconv.Itoa(len(g.Body))
+			if r.Status != g.Status || r.Body != nil || !maps.Equal(r.Header, want) {
+				t.Errorf("HEAD %s (%q): %d %v, GET: %d %v", target, rng, r.Status, r.Header, g.Status, want)
+			}
+			for key, n := range st.reads {
+				if strings.HasPrefix(key, "chunks/") {
+					t.Errorf("HEAD %s (%q) read %s %d times", target, rng, key, n)
+				}
+			}
+		}
+	}
+}
+
+// versioned is a virtual chunk source whose objects all have one version,
+// checked against IfMatch as an object store does, and which counts the
+// bytes it serves.
+type versioned struct {
+	storage.Storage
+	mu      sync.Mutex
+	version string
+	served  int
+}
+
+func (v *versioned) Get(ctx context.Context, key string, opts *storage.GetOptions) ([]byte, error) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if opts != nil && opts.IfMatch != "" && opts.IfMatch != v.version {
+		return nil, storage.ErrPreconditionFailed
+	}
+	data, err := v.Storage.Get(ctx, key, opts)
+	v.served += len(data)
+	return data, err
+}
+
+// HEAD on a virtual chunk reads one byte of its source object, so that it
+// fails as GET does once the object has changed since it was referenced.
+func TestZarrHeadVirtual(t *testing.T) {
+	ctx := context.Background()
+	src := &versioned{Storage: storage.NewMemory(map[string][]byte{"file.bin": make([]byte, 64)}), version: "v1"}
+	repo, err := icechunk.Create(ctx, storage.NewMemory(nil), &icechunk.Options{VirtualChunkContainers: map[string]storage.Storage{"s3://bucket/": src}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sess, err := repo.WritableSession(ctx, "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	md := `{"zarr_format":3,"node_type":"array","shape":[8],"data_type":"int32",
+		"chunk_grid":{"name":"regular","configuration":{"chunk_shape":[4]}},
+		"chunk_key_encoding":{"name":"default","configuration":{"separator":"/"}},
+		"fill_value":0,"codecs":[{"name":"bytes","configuration":{"endian":"little"}}]}`
+	if err := sess.SetMetadata(ctx, "/a", []byte(md)); err != nil {
+		t.Fatal(err)
+	}
+	if err := sess.SetVirtualRef(ctx, "/a", []uint32{1}, icechunk.VirtualRef{Location: "s3://bucket/file.bin", Offset: 16, Length: 16, ETag: "v1"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sess.Commit(ctx, "virtual", nil); err != nil {
+		t.Fatal(err)
+	}
+	s := &Service{Repo: repo}
+	head := func(rng string) *Response {
+		return s.Handle(ctx, &Request{Method: "HEAD", URL: &url.URL{Path: "/zarr/main/a/c/1"}, Header: map[string]string{"range": rng}})
+	}
+	if r := head(""); r.Status != 200 || r.Header["content-length"] != "16" || src.served != 1 {
+		t.Errorf("HEAD: %d %v, %d bytes read", r.Status, r.Header, src.served)
+	}
+	if r := head("bytes=4-7"); r.Status != 206 || r.Header["content-length"] != "4" || r.Header["content-range"] != "bytes 4-7/16" {
+		t.Errorf("ranged HEAD: %d %v", r.Status, r.Header)
+	}
+	src.version = "v2"
+	if r := head(""); r.Status != 409 {
+		t.Errorf("HEAD after the source changed: %d %v", r.Status, r.Header)
+	}
+	if r := get(t, s, "/zarr/main/a/c/1", nil); r.Status != 409 {
+		t.Errorf("GET after the source changed: %d", r.Status)
 	}
 }

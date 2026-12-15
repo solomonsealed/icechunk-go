@@ -60,6 +60,10 @@ library; see
 - **An HTTP service** (`serve`): JSON API plus a read-only Zarr store, so
   zarr-python, zarrita.js and similar clients can read a repository through a
   Worker, and optional token-protected endpoints that create and write arrays.
+  The summary reads a spec v2 repository's repo info file once, and `HEAD`
+  on a Zarr key answers from the snapshot and manifests without fetching
+  the chunk (a virtual chunk's source is checked with a one-byte read, so
+  `HEAD` fails as `GET` would once it has changed).
 
 ### Writing (spec v2)
 

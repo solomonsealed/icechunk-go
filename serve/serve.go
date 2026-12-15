@@ -9,7 +9,8 @@
 //	                               lists ("[3, 0, 7]"), as in NumPy
 //	GET /chunks/<path>?ref=main    chunk references (inline / native / virtual)
 //	GET /zarr/<ref>/<key>          read-only Zarr v3 store (with Range support),
-//	                               so any Zarr client can read the repository
+//	                               so any Zarr client can read the repository;
+//	                               HEAD answers from sizes, without the value
 //
 // <ref> is a branch, a tag or a snapshot id (tried in that order); in
 // /zarr/ paths, escape "/" inside ref names as %2F. The
@@ -84,7 +85,11 @@ func (s *Service) Handle(ctx context.Context, r *Request) *Response {
 	resp.Header["access-control-allow-origin"] = "*"
 	resp.Header["access-control-expose-headers"] = "content-range, content-length, x-shape, x-dtype, x-snapshot-id"
 	if r.Method == "HEAD" {
-		resp.Header["content-length"] = strconv.Itoa(len(resp.Body))
+		// Zarr keys answer HEAD without reading their value, setting the
+		// length they would have sent.
+		if _, ok := resp.Header["content-length"]; !ok {
+			resp.Header["content-length"] = strconv.Itoa(len(resp.Body))
+		}
 		resp.Body = nil
 	}
 	return resp
@@ -140,7 +145,7 @@ func (s *Service) route(ctx context.Context, r *Request) (*Response, error) {
 		if err1 != nil || err2 != nil {
 			return nil, badRequest("invalid path %q", raw)
 		}
-		return s.zarr(ctx, ref, key, r.Header["range"])
+		return s.zarr(ctx, r.Method == "HEAD", ref, key, r.Header["range"])
 	}
 	switch {
 	case path == "/" || path == "":
@@ -181,6 +186,18 @@ func (s *Service) resolve(ctx context.Context, ref string) (*icechunk.Session, e
 
 func (s *Service) summary(ctx context.Context) (*Response, error) {
 	out := map[string]any{"spec_version": s.Repo.SpecVersion()}
+	if s.Repo.SpecVersion() >= 2 {
+		// The repo info file holds every ref: read it once, so that the
+		// branches and tags are from the same moment.
+		info, err := s.Repo.RepoInfo(ctx)
+		if err != nil {
+			e := map[string]string{"error": err.Error()}
+			out["branches"], out["tags"] = e, e
+		} else {
+			out["branches"], out["tags"] = refIDs(info.Branches), refIDs(info.Tags)
+		}
+		return jsonResponse(out)
+	}
 	refs := func(list func(context.Context) ([]string, error), lookup func(context.Context, string) (icechunk.SnapshotID, error)) any {
 		names, err := list(ctx)
 		if err != nil {
@@ -197,6 +214,14 @@ func (s *Service) summary(ctx context.Context) (*Response, error) {
 	out["branches"] = refs(s.Repo.ListBranches, s.Repo.LookupBranch)
 	out["tags"] = refs(s.Repo.ListTags, s.Repo.LookupTag)
 	return jsonResponse(out)
+}
+
+func refIDs(refs map[string]icechunk.SnapshotID) map[string]string {
+	m := make(map[string]string, len(refs))
+	for name, id := range refs {
+		m[name] = id.String()
+	}
+	return m
 }
 
 type commitJSON struct {
@@ -366,7 +391,12 @@ func (s *Service) chunks(ctx context.Context, path string, q url.Values) (*Respo
 	return jsonResponse(out)
 }
 
-func (s *Service) zarr(ctx context.Context, ref, key, rangeHeader string) (*Response, error) {
+// zarr serves a key of the Zarr store. A HEAD request gets the headers a
+// GET would without reading the value: sizes come from the snapshot and
+// manifests. A virtual chunk's source object is still checked with a
+// one-byte read, so that HEAD fails as GET would once the object has
+// changed since it was referenced.
+func (s *Service) zarr(ctx context.Context, head bool, ref, key, rangeHeader string) (*Response, error) {
 	sess, err := s.resolve(ctx, ref)
 	if err != nil {
 		return nil, err
@@ -379,7 +409,7 @@ func (s *Service) zarr(ctx context.Context, ref, key, rangeHeader string) (*Resp
 	if id, err := icechunk.ParseSnapshotID(ref); err == nil && id == sess.SnapshotID() {
 		header["cache-control"] = "public, max-age=31536000, immutable"
 	}
-	if rangeHeader == "" {
+	if rangeHeader == "" && !head {
 		body, err := store.Get(ctx, key)
 		if err != nil {
 			return nil, err
@@ -390,16 +420,65 @@ func (s *Service) zarr(ctx context.Context, ref, key, rangeHeader string) (*Resp
 	if err != nil {
 		return nil, err
 	}
-	off, n, err := parseRange(rangeHeader, size)
-	if err != nil {
-		return &Response{Status: 416, Header: map[string]string{"content-range": fmt.Sprintf("bytes */%d", size)}}, nil
+	status, off, n := 200, int64(0), size
+	if rangeHeader != "" {
+		if off, n, err = parseRange(rangeHeader, size); err != nil {
+			return &Response{Status: 416, Header: map[string]string{"content-range": fmt.Sprintf("bytes */%d", size)}}, nil
+		}
+		status = 206
+		header["content-range"] = fmt.Sprintf("bytes %d-%d/%d", off, off+n-1, size)
+	}
+	if head {
+		if err := checkSource(ctx, sess, key, off, n); err != nil {
+			return nil, err
+		}
+		header["content-length"] = strconv.FormatInt(n, 10)
+		return &Response{Status: status, Header: header}, nil
 	}
 	body, err := store.GetRange(ctx, key, off, n)
 	if err != nil {
 		return nil, err
 	}
-	header["content-range"] = fmt.Sprintf("bytes %d-%d/%d", off, off+n-1, size)
-	return &Response{Status: 206, Header: header, Body: body}, nil
+	return &Response{Status: status, Header: header, Body: body}, nil
+}
+
+// checkSource reads one byte at off of key's value when it is a virtual
+// chunk and GET would read some of it, failing as that GET would if the
+// chunk's source object has changed or gone.
+func checkSource(ctx context.Context, sess *icechunk.Session, key string, off, n int64) error {
+	path, coords, ok := chunkKey(key)
+	if !ok || n == 0 {
+		return nil
+	}
+	ref, err := sess.ChunkRef(ctx, path, coords)
+	if err != nil || ref == nil || ref.Kind != icechunk.VirtualChunk {
+		return err
+	}
+	_, err = sess.Store().GetRange(ctx, key, off, 1)
+	return err
+}
+
+// chunkKey splits a chunk key, "<path>/c/<i>/<j>…", into the array's path
+// and the chunk's coordinates. As in the store, the chunk marker is the
+// last "c" segment followed only by integers.
+func chunkKey(key string) (path string, coords []uint32, ok bool) {
+	segs := strings.Split(key, "/")
+	for i := len(segs) - 1; i >= 0; i-- {
+		if segs[i] == "c" {
+			for _, s := range segs[i+1:] {
+				v, err := strconv.ParseUint(s, 10, 32)
+				if err != nil {
+					return "", nil, false
+				}
+				coords = append(coords, uint32(v))
+			}
+			return "/" + strings.Join(segs[:i], "/"), coords, true
+		}
+		if _, err := strconv.ParseUint(segs[i], 10, 32); err != nil {
+			return "", nil, false
+		}
+	}
+	return "", nil, false
 }
 
 // parseRange parses a single-range "bytes=a-b", "bytes=a-" or "bytes=-n".
