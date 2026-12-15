@@ -294,8 +294,15 @@ type versioned struct {
 func (v *versioned) Get(ctx context.Context, key string, opts *storage.GetOptions) ([]byte, error) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	if opts != nil && opts.IfMatch != "" && opts.IfMatch != v.version {
-		return nil, storage.ErrPreconditionFailed
+	if opts != nil && opts.IfMatch != "" {
+		if opts.IfMatch != v.version {
+			return nil, storage.ErrPreconditionFailed
+		}
+		// The version is v's, not the wrapped storage's, which would
+		// compare IfMatch with its own.
+		o := *opts
+		o.IfMatch = ""
+		opts = &o
 	}
 	data, err := v.Storage.Get(ctx, key, opts)
 	v.served += len(data)

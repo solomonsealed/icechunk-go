@@ -10,9 +10,10 @@ import (
 	"strings"
 )
 
-// Store exposes a session as a read-only Zarr v3 key/value store, using the
-// same key layout as upstream Icechunk: "zarr.json", "<path>/zarr.json" for
-// metadata and "<path>/c/<i>/<j>..." for chunks.
+// Store exposes a session as a Zarr v3 key/value store, using the same key
+// layout as upstream Icechunk: "zarr.json", "<path>/zarr.json" for metadata
+// and "<path>/c/<i>/<j>..." for chunks. Set and Delete need a writable
+// session.
 type Store struct {
 	s *Session
 }

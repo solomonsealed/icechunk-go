@@ -1,6 +1,6 @@
-// Package storage defines the object-store abstraction the Icechunk reader
-// runs on, plus dependency-free implementations (local filesystem, in-memory,
-// prefixing).
+// Package storage defines the object-store abstraction Icechunk reads and
+// writes repositories through, plus dependency-free implementations (local
+// filesystem, in-memory, prefixing).
 //
 // Network-backed implementations live in sibling packages so that programs
 // only link what they use: storage/httpstore (net/http: plain HTTP(S) and
@@ -51,9 +51,11 @@ func RangeOf(offset, length int64) *GetOptions {
 	return &GetOptions{Range: &ByteRange{Offset: offset, Length: length}}
 }
 
-// Storage is a read-only view of an object store rooted at some prefix.
-// Keys are slash-separated paths relative to that root, e.g.
-// "snapshots/1CECHNKREP0F1RSTCMT0". Implementations must be safe for
+// Storage reads objects from an object store rooted at some prefix. Keys
+// are slash-separated paths relative to that root, e.g.
+// "snapshots/1CECHNKREP0F1RSTCMT0". Reading a repository needs only
+// Storage. Storages that can be written also implement Writer, and may
+// implement Lister, Copier and ModTimer. Implementations must be safe for
 // concurrent use.
 type Storage interface {
 	Get(ctx context.Context, key string, opts *GetOptions) ([]byte, error)
@@ -162,7 +164,9 @@ func (l *Local) List(ctx context.Context, prefix string) ([]string, error) {
 // In-memory
 
 // Memory is an in-memory Storage, handy for tests and for repositories
-// bundled into a binary.
+// bundled into a binary. Its versions (see Writer.GetVersion) serve as
+// ETags, and the times objects were written as their modification times,
+// so conditional reads behave as they do on object stores.
 type Memory struct {
 	mu       sync.RWMutex
 	objects  map[string][]byte
@@ -170,22 +174,33 @@ type Memory struct {
 	modTimes map[string]time.Time
 }
 
-// NewMemory returns an in-memory storage holding a copy of objects.
+// NewMemory returns an in-memory storage holding a copy of objects, written
+// now.
 func NewMemory(objects map[string][]byte) *Memory {
-	m := &Memory{objects: make(map[string][]byte, len(objects))}
+	m := &Memory{objects: make(map[string][]byte, len(objects)), modTimes: make(map[string]time.Time, len(objects))}
+	now := time.Now()
 	for k, v := range objects {
-		m.objects[k] = v
+		m.objects[k], m.modTimes[k] = v, now
 	}
 	return m
 }
 
-// Get implements Storage.
+// Get implements Storage. IfMatch is compared with the object's version,
+// and IfUnmodifiedSince with the time it was written, to the second as
+// object stores do.
 func (m *Memory) Get(ctx context.Context, key string, opts *GetOptions) ([]byte, error) {
 	m.mu.RLock()
 	data, ok := m.objects[key]
+	version, modTime := m.version(key), m.modTimes[key]
 	m.mu.RUnlock()
 	if !ok {
 		return nil, fmt.Errorf("%w: %s", ErrNotFound, key)
+	}
+	if opts != nil && opts.IfMatch != "" && strings.Trim(opts.IfMatch, `"`) != version {
+		return nil, fmt.Errorf("%w: %s (version %s, want %s)", ErrPreconditionFailed, key, version, opts.IfMatch)
+	}
+	if opts != nil && !opts.IfUnmodifiedSince.IsZero() && modTime.Truncate(time.Second).After(opts.IfUnmodifiedSince) {
+		return nil, fmt.Errorf("%w: %s", ErrPreconditionFailed, key)
 	}
 	if opts == nil || opts.Range == nil {
 		return append([]byte(nil), data...), nil
@@ -214,13 +229,18 @@ func (m *Memory) List(ctx context.Context, prefix string) ([]string, error) {
 // ---------------------------------------------------------------------------
 // Prefixing
 
+// prefixed resolves keys under prefix in inner. WithPrefix adds to it
+// whichever of Writer, Copier and ModTimer inner implements.
 type prefixed struct {
 	inner  Storage
 	prefix string
 }
 
 // WithPrefix returns a Storage whose keys are resolved under prefix in inner.
-// A trailing slash is added to a non-empty prefix if missing.
+// A trailing slash is added to a non-empty prefix if missing. The result
+// implements Writer, Copier and ModTimer when inner does, and only then, so
+// that callers checking for them find what inner supports. It always
+// implements Lister, failing when inner cannot list.
 func WithPrefix(inner Storage, prefix string) Storage {
 	prefix = strings.TrimLeft(prefix, "/")
 	if prefix != "" && !strings.HasSuffix(prefix, "/") {
@@ -229,7 +249,54 @@ func WithPrefix(inner Storage, prefix string) Storage {
 	if prefix == "" {
 		return inner
 	}
-	return &prefixed{inner: inner, prefix: prefix}
+	p := &prefixed{inner: inner, prefix: prefix}
+	w, c, m := prefixedWriter{p}, prefixedCopier{p}, prefixedModTimer{p}
+	_, isW := inner.(Writer)
+	_, isC := inner.(Copier)
+	_, isM := inner.(ModTimer)
+	switch {
+	case isW && isC && isM:
+		return struct {
+			*prefixed
+			prefixedWriter
+			prefixedCopier
+			prefixedModTimer
+		}{p, w, c, m}
+	case isW && isC:
+		return struct {
+			*prefixed
+			prefixedWriter
+			prefixedCopier
+		}{p, w, c}
+	case isW && isM:
+		return struct {
+			*prefixed
+			prefixedWriter
+			prefixedModTimer
+		}{p, w, m}
+	case isW:
+		return struct {
+			*prefixed
+			prefixedWriter
+		}{p, w}
+	case isC && isM:
+		return struct {
+			*prefixed
+			prefixedCopier
+			prefixedModTimer
+		}{p, c, m}
+	case isC:
+		return struct {
+			*prefixed
+			prefixedCopier
+		}{p, c}
+	case isM:
+		return struct {
+			*prefixed
+			prefixedModTimer
+		}{p, m}
+	}
+	return p
 }
 
 func (p *prefixed) Get(ctx context.Context, key string, opts *GetOptions) ([]byte, error) {
@@ -246,4 +313,30 @@ func (p *prefixed) List(ctx context.Context, prefix string) ([]string, error) {
 		keys[i] = strings.TrimPrefix(k, p.prefix)
 	}
 	return keys, err
+}
+
+type prefixedWriter struct{ p *prefixed }
+
+func (w prefixedWriter) GetVersion(ctx context.Context, key string) ([]byte, string, error) {
+	return w.p.inner.(Writer).GetVersion(ctx, w.p.prefix+key)
+}
+
+func (w prefixedWriter) Put(ctx context.Context, key string, data []byte, opts *PutOptions) (string, error) {
+	return w.p.inner.(Writer).Put(ctx, w.p.prefix+key, data, opts)
+}
+
+func (w prefixedWriter) Delete(ctx context.Context, key string) error {
+	return w.p.inner.(Writer).Delete(ctx, w.p.prefix+key)
+}
+
+type prefixedCopier struct{ p *prefixed }
+
+func (c prefixedCopier) Copy(ctx context.Context, src, dst string, opts *PutOptions) (string, error) {
+	return c.p.inner.(Copier).Copy(ctx, c.p.prefix+src, c.p.prefix+dst, opts)
+}
+
+type prefixedModTimer struct{ p *prefixed }
+
+func (m prefixedModTimer) LastModified(ctx context.Context, key string) (time.Time, error) {
+	return m.p.inner.(ModTimer).LastModified(ctx, m.p.prefix+key)
 }

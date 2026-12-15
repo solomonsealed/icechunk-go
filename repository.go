@@ -95,9 +95,11 @@ type virtualContainer struct {
 	store  storage.Storage
 }
 
-// Repository is a read-only handle to an Icechunk repository (spec v1 or v2).
-// It is safe for concurrent use, and is meant to be long-lived: it caches
-// immutable snapshots and manifests across sessions.
+// Repository is a handle to an Icechunk repository (spec v1 or v2). It
+// reads through read-only and writable sessions, and, when its storage
+// implements storage.Writer, writes spec v2 repositories: commits, branches
+// and tags. It is safe for concurrent use, and is meant to be long-lived:
+// it caches immutable snapshots and manifests across sessions.
 type Repository struct {
 	storage    storage.Storage
 	opts       Options

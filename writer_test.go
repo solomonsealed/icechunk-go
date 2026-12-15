@@ -114,7 +114,13 @@ func TestWriteCommitRead(t *testing.T) {
 	if err := s.SetChunk(ctx, "/data/big", []uint32{0}, int32Bytes(big...)); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.SetVirtualRef(ctx, "/data/x", []uint32{2}, icechunk.VirtualRef{Location: "s3://bucket/file.bin", Offset: 4, Length: 8, ETag: "abc"}); err != nil {
+	// The virtual chunk's object, its version recorded as the ETag to check.
+	virtual := storage.NewMemory(nil)
+	etag, err := virtual.Put(ctx, "file.bin", int32Bytes(0, 5, 6, 0), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetVirtualRef(ctx, "/data/x", []uint32{2}, icechunk.VirtualRef{Location: "s3://bucket/file.bin", Offset: 4, Length: 8, ETag: etag}); err != nil {
 		t.Fatal(err)
 	}
 	c1, err := s.Commit(ctx, "first commit", &icechunk.CommitOptions{Metadata: map[string]any{"author": "go", "n": 1}})
@@ -126,7 +132,6 @@ func TestWriteCommitRead(t *testing.T) {
 	}
 
 	// A fresh handle sees the commit.
-	virtual := storage.NewMemory(map[string][]byte{"file.bin": int32Bytes(0, 5, 6, 0)})
 	repo2, err := icechunk.Open(ctx, st, &icechunk.Options{VirtualChunkContainers: map[string]storage.Storage{"s3://bucket/": virtual}})
 	if err != nil {
 		t.Fatal(err)
@@ -849,5 +854,64 @@ func TestChunkKeyEncodings(t *testing.T) {
 	}
 	if err := arr.Write(ctx, []uint64{2, 2}, one); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// TestVirtualChunkSourceChanged: a virtual chunk is read while its object
+// is as its reference recorded, and refused with ErrChunkModified once the
+// object has changed, by its ETag or by its modification time.
+func TestVirtualChunkSourceChanged(t *testing.T) {
+	ctx := context.Background()
+	src := storage.NewMemory(nil)
+	etag, err := src.Put(ctx, "by-etag.bin", int32Bytes(5, 6), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := src.Put(ctx, "by-time.bin", int32Bytes(7, 8), nil); err != nil {
+		t.Fatal(err)
+	}
+	written := time.Now()
+	repo, err := icechunk.Create(ctx, storage.NewMemory(nil), &icechunk.Options{VirtualChunkContainers: map[string]storage.Storage{"s3://bucket/": src}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := repo.WritableSession(ctx, "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetMetadata(ctx, "/a", int32Array([]uint64{6}, []uint64{2})); err != nil {
+		t.Fatal(err)
+	}
+	for i, ref := range []icechunk.VirtualRef{
+		{Location: "s3://bucket/by-etag.bin", Length: 8, ETag: etag},
+		{Location: "s3://bucket/by-time.bin", Length: 8, LastModified: written},
+		// Unmodified since an hour before it was written: changed since.
+		{Location: "s3://bucket/by-time.bin", Length: 8, LastModified: written.Add(-time.Hour)},
+	} {
+		if err := s.SetVirtualRef(ctx, "/a", []uint32{uint32(i)}, ref); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.Commit(ctx, "virtual", nil); err != nil {
+		t.Fatal(err)
+	}
+	readChunk := func(i uint32) error {
+		_, _, err := s.GetChunk(ctx, "/a", []uint32{i})
+		return err
+	}
+	if err := readChunk(0); err != nil {
+		t.Errorf("unchanged object, by ETag: %v", err)
+	}
+	if err := readChunk(1); err != nil {
+		t.Errorf("unchanged object, by time: %v", err)
+	}
+	if err := readChunk(2); !errors.Is(err, icechunk.ErrChunkModified) {
+		t.Errorf("object written after the recorded time: %v", err)
+	}
+	if _, err := src.Put(ctx, "by-etag.bin", int32Bytes(9, 9), nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := readChunk(0); !errors.Is(err, icechunk.ErrChunkModified) {
+		t.Errorf("object replaced after the reference: %v", err)
 	}
 }
