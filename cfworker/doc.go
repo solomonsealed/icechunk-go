@@ -1,11 +1,12 @@
-// Package cfworker runs the Icechunk reader inside Cloudflare Workers
-// (GOOS=js GOARCH=wasm). It provides:
+// Package cfworker runs Icechunk inside Cloudflare Workers
+// (GOOS=js GOARCH=wasm), reading and writing repositories. It provides:
 //
 //   - NewR2: a storage.Storage backed by an R2 bucket binding, with ranged
-//     and conditional reads;
+//     and conditional reads and conditional writes;
 //   - NewHTTP and NewS3: storages that use the Workers fetch API (plain
-//     HTTP, or S3-compatible APIs signed with SigV4) instead of net/http,
-//     which would roughly triple the size of the WebAssembly module;
+//     HTTP for reading, or S3-compatible APIs signed with SigV4 for reading
+//     and writing) instead of net/http, which would roughly triple the size
+//     of the WebAssembly module;
 //   - Serve: a minimal bridge from the Worker's fetch handler to Go.
 //
 // The JavaScript side (see examples/worker/worker.mjs) instantiates the Go
