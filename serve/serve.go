@@ -36,6 +36,7 @@ import (
 	"strings"
 
 	icechunk "github.com/solomonsealed/icechunk-go"
+	"github.com/solomonsealed/icechunk-go/icezarr"
 	zarr "github.com/solomonsealed/zarr-go"
 )
 
@@ -313,7 +314,7 @@ func (s *Service) array(ctx context.Context, path string, q url.Values) (*Respon
 	if err != nil {
 		return nil, err
 	}
-	arr, err := sess.OpenArray(ctx, path)
+	arr, err := icezarr.OpenArray(ctx, sess, path, nil)
 	if err != nil {
 		return nil, err
 	}

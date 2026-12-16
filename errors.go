@@ -18,6 +18,9 @@ var (
 	ErrNodeNotFound = errors.New("icechunk: node not found")
 	// ErrNotAnArray means an array operation was attempted on a group.
 	ErrNotAnArray = errors.New("icechunk: node is not an array")
+	// ErrMetadataChanged means a write through an ArrayHandle found the
+	// array's zarr.json other than the one the write was made for.
+	ErrMetadataChanged = errors.New("icechunk: array metadata changed")
 	// ErrKeyNotFound is returned by Store for Zarr keys that do not exist.
 	ErrKeyNotFound = errors.New("icechunk: key not found")
 	// ErrInvalidKey is returned by Store.Set for keys Icechunk cannot hold:

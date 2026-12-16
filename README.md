@@ -30,18 +30,19 @@ Write an array and commit it:
 ```go
 import (
 	icechunk "github.com/solomonsealed/icechunk-go"
+	"github.com/solomonsealed/icechunk-go/icezarr"
 	"github.com/solomonsealed/icechunk-go/storage"
 	zarr "github.com/solomonsealed/zarr-go"
 )
 
 repo, err := icechunk.Create(ctx, storage.NewLocal("./weather"), nil)
 s, err := repo.WritableSession(ctx, "main")
-temp, err := s.CreateArray(ctx, "temperature", zarr.ArraySpec{
+temp, err := icezarr.CreateArray(ctx, s, "temperature", zarr.ArraySpec{
 	Shape: []uint64{365, 90, 180}, ChunkShape: []uint64{1, 90, 180}, // a chunk a day
 	DataType: "float32", FillValue: math.NaN(),
 	DimensionNames: []string{"time", "lat", "lon"},
 	Attributes: map[string]any{"units": "degC"},
-})                                                         // default codecs: bytes + zstd
+}, nil)                                                    // default codecs: bytes + zstd
 day, err := zarr.FromSlice([]uint64{1, 90, 180}, values)   // values []float32
 err = temp.Write(ctx, []uint64{0, 0, 0}, day)
 id, err := s.Commit(ctx, "add day 0", nil)
@@ -52,7 +53,7 @@ Read a region into Go values:
 ```go
 repo, err := icechunk.Open(ctx, storage.NewLocal("./weather"), nil)
 s, err := repo.ReadonlySession(ctx, icechunk.AtBranch("main")) // or AtTag, AtSnapshot
-temp, err := s.OpenArray(ctx, "temperature")
+temp, err := icezarr.OpenArray(ctx, s, "temperature", nil)
 region, err := temp.Read(ctx, []uint64{0, 0, 0}, []uint64{1, 90, 180}) // start, count
 values, err := zarr.Convert[float32](region)                           // row-major
 ```
@@ -71,7 +72,11 @@ id, err := s.Commit(ctx, "add a day", nil)
 Other Zarr libraries can use `Session.Store()` in the same way. It is the
 session as a Zarr v3 key/value store with upstream's keys (`Get`,
 `GetRange`, `Set`, `Delete`, `Size`, `ListDir`, `WalkKeys`), which
-`icezarr` adapts for zarr-go.
+`icezarr` adapts for zarr-go. `Session.ArrayHandle` reads and writes the
+encoded chunks of one array, bound to its node, as `icezarr.OpenArray`
+does. The `icechunk` package itself does not depend on zarr-go: programs
+that only need Icechunk, such as ones that read history or copy encoded
+chunks, do not build zarr-go's codecs in.
 
 [`examples/go-writer`](examples/go-writer) is a complete program that
 appends a day of data per run, to a local directory or an R2 bucket. It is
@@ -261,6 +266,7 @@ labels for the bucket owner's access logs:
 ```go
 import (
 	icechunk "github.com/solomonsealed/icechunk-go"
+	"github.com/solomonsealed/icechunk-go/icezarr"
 	"github.com/solomonsealed/icechunk-go/storage"
 	"github.com/solomonsealed/icechunk-go/storage/httpstore"
 	zarr "github.com/solomonsealed/zarr-go"
@@ -280,7 +286,7 @@ repo, err := icechunk.Open(ctx, st, &icechunk.Options{
 })
 session, err := repo.ReadonlySession(ctx, icechunk.AtBranch("main")) // or AtTag, AtSnapshot
 
-arr, err := session.OpenArray(ctx, "temperature")
+arr, err := icezarr.OpenArray(ctx, session, "temperature", nil)
 nd, err := arr.Read(ctx, []uint64{0, 0, 0}, []uint64{1, 90, 180}) // start, count
 temps, err := zarr.Convert[float32](nd)                          // or nd.Values(), nd.Float64s()
 
@@ -297,9 +303,9 @@ id, err := s.Commit(ctx, "add day 0", &icechunk.CommitOptions{Rebase: true}) // 
 err = repo.CreateTag(ctx, "v1", id)
 ```
 
-Arrays opened through `icezarr` are bound to their path, as zarr-python's
-are; `Session.OpenArray`'s are bound to their node and fail once it is
-replaced. Two sessions appending along one axis at once pick the same
+Arrays opened through an `icezarr` store are bound to their path, as
+zarr-python's are; those from `icezarr.OpenArray` and `icezarr.CreateArray`
+are bound to their node and fail once it is replaced. Two sessions appending along one axis at once pick the same
 offset, so the second commit conflicts, even with `Rebase`: open a new
 session and append again.
 
@@ -528,7 +534,7 @@ open an issue, which is worth doing for anything long-lived.
   inline/native placement, keys, manifest extents, history, refs, ops log)
   with icechunk-python's run of the same steps (`testdata/writer/expected`).
 - The zarr-go store (`icezarr`): every array of the fixtures reads through
-  zarr-go as through `Session.OpenArray`, whole and in part, groups and
+  zarr-go as through `icezarr.OpenArray`, whole and in part, groups and
   attributes are found as the session lists them, and values, byte ranges,
   missing keys and listings by every prefix match zarr-go's `MemoryStore`
   holding the same keys.

@@ -334,7 +334,7 @@ func (r *goRunner) do(ctx context.Context, st step) error {
 		if st.Op == "create_group" {
 			return s.CreateGroup(ctx, path, st.Attributes)
 		}
-		_, err := s.CreateArray(ctx, path, spec)
+		_, err := icezarr.CreateArray(ctx, s, path, spec, nil)
 		return err
 	case "set_metadata":
 		return s.SetMetadata(ctx, path, st.ZarrJSON)
@@ -358,7 +358,7 @@ func (r *goRunner) do(ctx context.Context, st step) error {
 		}
 		return s.SetMetadata(ctx, path, raw)
 	case "write":
-		arr, err := s.OpenArray(ctx, path)
+		arr, err := icezarr.OpenArray(ctx, s, path, nil)
 		if err != nil {
 			return err
 		}
@@ -677,7 +677,7 @@ func (h *httpRunner) apply(ctx context.Context, st step) (string, error) {
 		if err != nil {
 			return category(err), err
 		}
-		arr, err := sess.OpenArray(ctx, path)
+		arr, err := icezarr.OpenArray(ctx, sess, path, nil)
 		if err != nil {
 			return category(err), err
 		}
@@ -1061,7 +1061,7 @@ func describeSnapshotGo(ctx context.Context, repo *icechunk.Repository, id icech
 				manifestIDs[n.Path] = append(manifestIDs[n.Path], m.ID)
 			}
 			e["values"] = "error:other"
-			if arr, err := sess.OpenArray(ctx, n.Path); err != nil {
+			if arr, err := icezarr.OpenArray(ctx, sess, n.Path, nil); err != nil {
 				e["values"] = category(err)
 			} else if nd, err := arr.ReadAll(ctx); err != nil {
 				e["values"] = category(err)

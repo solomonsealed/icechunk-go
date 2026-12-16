@@ -33,6 +33,7 @@ import (
 	"strings"
 
 	icechunk "github.com/solomonsealed/icechunk-go"
+	"github.com/solomonsealed/icechunk-go/icezarr"
 	"github.com/solomonsealed/icechunk-go/serve"
 	"github.com/solomonsealed/icechunk-go/serve/nethttp"
 	"github.com/solomonsealed/icechunk-go/storage"
@@ -292,7 +293,7 @@ func ls(s *icechunk.Session) {
 }
 
 func read(ctx context.Context, s *icechunk.Session, path, sel string, asJSON bool) {
-	arr, err := s.OpenArray(ctx, path)
+	arr, err := icezarr.OpenArray(ctx, s, path, nil)
 	check(err)
 	selectors, err := zarr.ParseSelector(sel)
 	check(err)

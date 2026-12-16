@@ -1,9 +1,12 @@
-// Package icezarr makes an Icechunk session a zarr-go store, so that
-// zarr-go's arrays and groups read and write a repository through it, as
-// icechunk-python's session.store is a zarr-python store:
+// Package icezarr reads and writes Icechunk repositories with zarr-go. It
+// opens an array of a session directly:
 //
 //	session, _ := repo.ReadonlySession(ctx, icechunk.AtBranch("main"))
-//	temp, _ := zarr.OpenArray(ctx, icezarr.NewStore(session), "temperature", nil)
+//	temp, _ := icezarr.OpenArray(ctx, session, "temperature", nil)
+//
+// and makes a session a zarr-go store, so that all of zarr-go's arrays and
+// groups read and write a repository through it, as icechunk-python's
+// session.store is a zarr-python store:
 //
 //	w, _ := repo.WritableSession(ctx, "main")
 //	temp, _ = zarr.OpenArray(ctx, icezarr.NewStore(w), "temperature", nil)
@@ -17,10 +20,10 @@
 //
 // Arrays opened through the store are bound to their path, as zarr-python's
 // are: a handle reads and writes whatever array is at its path when it is
-// used, including one that replaced it. Those from Session.OpenArray are
-// bound to their node instead, and fail once it is replaced. Two zarr-go
-// creates of one path through one session are not atomic: each checks
-// that the path is free, then writes.
+// used, including one that replaced it. Those from OpenArray and
+// CreateArray are bound to their node instead, and fail once it is
+// replaced. Two creates of one path through one session are not atomic:
+// each checks that the path is free, then writes.
 package icezarr
 
 import (

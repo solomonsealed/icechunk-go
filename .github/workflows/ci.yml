@@ -21,6 +21,8 @@ jobs:
       - run: go vet ./...
       - run: test -z "$(gofmt -l . | tee /dev/stderr)"
       - run: go mod tidy -diff
+      # The root package does not depend on zarr-go: icezarr does.
+      - run: test -z "$(go list -deps . | grep solomonsealed/zarr-go)"
       # Includes the replay of the recorded icechunk-python answers
       # (internal/conformance). The decoder comparisons of the root package
       # take minutes under -race, near the default 10m timeout.

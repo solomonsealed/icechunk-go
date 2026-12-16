@@ -54,6 +54,7 @@ import (
 	"time"
 
 	icechunk "github.com/solomonsealed/icechunk-go"
+	"github.com/solomonsealed/icechunk-go/icezarr"
 	"github.com/solomonsealed/icechunk-go/storage"
 	"github.com/solomonsealed/icechunk-go/storage/httpstore"
 	zarr "github.com/solomonsealed/zarr-go"
@@ -1401,7 +1402,7 @@ func TestPythonArrays(t *testing.T) {
 			want := fx.o.Arrays[content]
 			loc := fx.arrayAt[content]
 			what := fmt.Sprintf("array %s at %s", loc.path, loc.snapshot)
-			arr, err := fx.session(t, loc.snapshot).OpenArray(ctx, loc.path)
+			arr, err := icezarr.OpenArray(ctx, fx.session(t, loc.snapshot), loc.path, nil)
 			if want.Zarr.Error != "" {
 				t.Logf("%s: zarr-python cannot open it (%s); go: %v", what, want.Zarr.Error, err)
 				continue

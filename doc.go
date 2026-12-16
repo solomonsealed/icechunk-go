@@ -23,14 +23,16 @@
 // Branches and tags are changed through the Repository, which also reads
 // the history (Ancestry, OpsLog).
 //
-// A session's arrays are zarr-go arrays (github.com/solomonsealed/zarr-go).
-// Session.OpenArray and Session.CreateArray return a *zarr.Array, whose
-// reads give N-dimensional results that zarr.Convert turns into Go slices.
-// Session.Store is the session as a Zarr v3 key/value store, with the keys
-// upstream's store has ("temperature/zarr.json",
-// "temperature/c/0/0/0"), for other Zarr libraries to use. Package icezarr
-// adapts it to zarr-go's store interfaces, so that zarr.OpenArray, groups,
-// Append and Resize work on a session.
+// Package icezarr reads and writes a session's arrays with zarr-go
+// (github.com/solomonsealed/zarr-go): icezarr.OpenArray and
+// icezarr.CreateArray return a *zarr.Array, whose reads give
+// N-dimensional results that zarr.Convert turns into Go slices, and
+// icezarr.NewStore makes a session a zarr-go store, for zarr.OpenArray,
+// groups, Append and Resize. This package does not depend on zarr-go.
+// Other array libraries build on Session.Store, the session as a Zarr v3
+// key/value store with the keys upstream's store has
+// ("temperature/zarr.json", "temperature/c/0/0/0"), or on ArrayHandle,
+// which reads and writes the encoded chunks of one array.
 //
 // Errors wrap the sentinel errors of this package, such as
 // ErrNodeNotFound and ErrConflict, for errors.Is.

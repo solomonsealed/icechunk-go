@@ -1,19 +1,13 @@
 package icechunk
 
 import (
-	"bytes"
-	"cmp"
 	"context"
-	"encoding/json"
 	"fmt"
 	"iter"
-	"math"
 	"sort"
-	"strings"
 	"sync"
-	"sync/atomic"
 
-	zarr "github.com/solomonsealed/zarr-go"
+	"github.com/solomonsealed/icechunk-go/internal/pyjson"
 )
 
 // Session is a view of one snapshot. Read-only sessions come from
@@ -31,7 +25,7 @@ type Session struct {
 	cs     *changeSet // nil when read-only (or after a successful commit)
 	// gen counts the changes to what the session's nodes are: nodes
 	// created, changed or deleted, and commits. Array handles look their
-	// node up again when it moves (see chunkSource). Guarded by mu.
+	// node up again when it moves (see ArrayHandle). Guarded by mu.
 	gen uint64
 	// config is the repository's stored config when the session started.
 	config any
@@ -235,286 +229,18 @@ func sortedEdits(m map[string]chunkEntry) []chunkEntry {
 	return out
 }
 
-// OpenArray opens the array at path for typed, region-based reads (and,
-// in a writable session, writes). The array stays bound to the node it was
-// opened on: after a commit it reads what the commit stored, and once the
-// session deletes the node, or replaces it with another at the same path,
-// reads and writes through it fail with ErrNodeNotFound.
-func (s *Session) OpenArray(ctx context.Context, path string) (*zarr.Array, error) {
-	n, err := s.arrayNode(path)
-	if err != nil {
-		return nil, err
-	}
-	meta, err := zarr.ParseMetadata(n.ZarrMetadata)
-	if err != nil {
-		return nil, err
-	}
-	src := &chunkSource{s: s, id: n.ID, path: n.Path, meta: meta, doc: n.ZarrMetadata, layout: chunkLayout(meta)}
-	return zarr.NewArrayFromMetadata(meta, src, &zarr.Options{Concurrency: s.repo.opts.Concurrency})
-}
-
-// Attributes returns the attributes of the array or group at path.
+// Attributes returns the attributes of the array or group at path, as
+// zarr-python reads them: integers exact (as int64, as uint64 above
+// int64's range, or as json.Number beyond 64 bits), other numbers as
+// float64, Python's bare NaN, Infinity and -Infinity included.
 func (s *Session) Attributes(path string) (map[string]any, error) {
 	n, err := s.node(path)
 	if err != nil {
 		return nil, err
 	}
-	return zarr.Attributes(n.ZarrMetadata)
-}
-
-// chunkSource adapts one array node to zarr.ChunkSource. It stays bound to
-// the node the array was opened on, not to its path: once that node is
-// deleted, or replaced by another at the same path, reads and writes
-// through it fail with ErrNodeNotFound. It follows the node across the
-// session's commits, so that an array opened before a commit reads what the
-// commit stored, as one opened after it does.
-type chunkSource struct {
-	s      *Session
-	id     NodeID
-	path   string
-	meta   *zarr.Metadata // as the array was opened
-	doc    []byte         // the zarr.json meta was read from
-	layout string         // chunkLayout(meta)
-
-	// cur is the node as of a generation of the session (Session.gen).
-	cur atomic.Pointer[genNode]
-	// vetted is the last zarr.json that vet accepted for writes.
-	vetted atomic.Pointer[[]byte]
-	// prepMu serializes the writes that find their array's zarr.json
-	// changed, so that a repair is stored once (see prepareWrite).
-	prepMu sync.Mutex
-}
-
-type genNode struct {
-	n   *Node
-	gen uint64
-}
-
-// node returns the array's node as the session now sees it.
-func (c *chunkSource) node() (*Node, error) {
-	c.s.mu.RLock()
-	defer c.s.mu.RUnlock()
-	return c.nodeLocked()
-}
-
-// nodeLocked is node, for callers holding the session's lock.
-func (c *chunkSource) nodeLocked() (*Node, error) {
-	s := c.s
-	if g := c.cur.Load(); g != nil && g.gen == s.gen {
-		return g.n, nil
-	}
-	n, err := s.nodeLocked(c.path)
+	attrs, err := pyjson.Attributes(n.ZarrMetadata)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %s: %v", ErrInvalidMetadata, n.Path, err)
 	}
-	if n.ID != c.id {
-		return nil, c.replaced()
-	}
-	c.cur.Store(&genNode{n: n, gen: s.gen})
-	return n, nil
-}
-
-func (c *chunkSource) replaced() error {
-	return fmt.Errorf("%w: %s was replaced since the array was opened", ErrNodeNotFound, c.path)
-}
-
-// prepareWrite runs before a chunk is written or deleted through the array
-// and returns the array's node. When the node's zarr.json is not the one
-// last vetted, the session may have replaced it since the array was opened:
-// vet then checks it again. And, as zarr-python 3.4.2 does through
-// upstream's store, a stored document whose repair moves chunks (a chunk
-// size of 0 read as 1, or as the inner chunk size of a shard; see
-// zarr.Metadata.RepairPending) is stored repaired before the first chunk,
-// so that readers of the stored document find the chunks written under the
-// repaired one.
-func (c *chunkSource) prepareWrite(ctx context.Context) (*Node, error) {
-	n, err := c.node()
-	if err != nil || c.isVetted(n) {
-		return n, err
-	}
-	c.prepMu.Lock()
-	defer c.prepMu.Unlock()
-	if n, err = c.node(); err != nil { // another write may have stored the repair
-		return nil, err
-	}
-	m, err := c.vet(n)
-	if err != nil || !m.RepairPending() {
-		return n, err
-	}
-	doc, err := m.Document()
-	if err != nil {
-		return nil, err
-	}
-	if err := c.s.SetMetadata(ctx, n.Path, doc); err != nil {
-		return nil, err
-	}
-	if n, err = c.node(); err != nil {
-		return nil, err
-	}
-	_, err = c.vet(n)
-	return n, err
-}
-
-// vet checks that n, the array's node, lays out chunks as it did when the
-// array was opened, under keys upstream's store can address (see
-// checkChunkKeys), and returns its metadata. Writes skip vetting while the
-// zarr.json stays one that vet accepted and that needs no repair stored.
-func (c *chunkSource) vet(n *Node) (*zarr.Metadata, error) {
-	m := c.meta
-	if !bytes.Equal(n.ZarrMetadata, c.doc) {
-		var err error
-		if m, err = zarr.ParseMetadata(n.ZarrMetadata); err != nil {
-			return nil, fmt.Errorf("icechunk: array %s: %w", n.Path, err)
-		}
-		if chunkLayout(m) != c.layout {
-			return nil, fmt.Errorf("icechunk: array %s: its zarr.json has changed since the array was opened; reopen the array to write to it", n.Path)
-		}
-	}
-	if err := checkChunkKeys(n.Path, m); err != nil {
-		return nil, err
-	}
-	if !m.RepairPending() {
-		c.vetted.Store(&n.ZarrMetadata)
-	}
-	return m, nil
-}
-
-func (c *chunkSource) isVetted(n *Node) bool {
-	v := c.vetted.Load()
-	return v != nil && bytes.Equal(*v, n.ZarrMetadata)
-}
-
-// checkWrite accepts the node a chunk written through the array is about to
-// be recorded on, which the session's lock keeps from changing meanwhile:
-// it must be the array's own, its zarr.json vetted.
-func (c *chunkSource) checkWrite(n *Node) error {
-	if n.ID != c.id {
-		return c.replaced()
-	}
-	if c.isVetted(n) {
-		return nil
-	}
-	m, err := c.vet(n)
-	if err == nil && m.RepairPending() {
-		err = fmt.Errorf("icechunk: array %s: its zarr.json was replaced during the write; write again", n.Path)
-	}
-	return err
-}
-
-// checkChunkKeys refuses arrays whose chunks zarr clients would look for
-// under keys other than "<path>/c/<i>/<j>": upstream's store addresses
-// chunks only by those keys (the "default" chunk key encoding with "/"),
-// and refuses any other.
-func checkChunkKeys(path string, m *zarr.Metadata) error {
-	if k := m.ChunkKeyEncoding; k.Name != "default" || k.Separator != "/" {
-		return fmt.Errorf("%w: array %s: Icechunk stores chunks only under the \"default\" chunk key encoding with separator \"/\", not %q with %q", ErrInvalidMetadata, path, k.Name, cmp.Or(k.Template, k.Separator))
-	}
-	return nil
-}
-
-// chunkLayout describes where an array's chunks lie: its regular chunk
-// shape, or the chunk edges along each axis of a rectilinear grid, and the
-// inner chunk shape of a sharded array.
-func chunkLayout(m *zarr.Metadata) string {
-	var b strings.Builder
-	if grid := m.GridShape(); len(m.ChunkShape) == len(grid) {
-		fmt.Fprint(&b, m.ChunkShape)
-	} else {
-		for d := range grid {
-			coords := make([]uint64, len(grid))
-			b.WriteString("[")
-			for i := range grid[d] {
-				coords[d] = i
-				_, shape := m.ChunkBounds(coords)
-				fmt.Fprint(&b, " ", shape[d])
-			}
-			b.WriteString("]")
-		}
-	}
-	for _, c := range m.Codecs {
-		if c.Name == "sharding_indexed" {
-			var cfg struct {
-				ChunkShape []uint64 `json:"chunk_shape"`
-			}
-			json.Unmarshal(c.Configuration, &cfg)
-			fmt.Fprint(&b, " ", cfg.ChunkShape)
-			break
-		}
-	}
-	return b.String()
-}
-
-// chunkIndices converts zarr's chunk coordinates to Icechunk's.
-func chunkIndices(coords []uint64) ([]uint32, error) {
-	out := make([]uint32, len(coords))
-	for i, c := range coords {
-		if c > math.MaxUint32 {
-			return nil, fmt.Errorf("icechunk: chunk coordinate %d out of range", c)
-		}
-		out[i] = uint32(c)
-	}
-	return out, nil
-}
-
-func (c *chunkSource) GetChunk(ctx context.Context, coords []uint64, r zarr.ByteRange) ([]byte, bool, error) {
-	idx, err := chunkIndices(coords)
-	if err != nil {
-		return nil, false, err
-	}
-	// The node and the session's edit of the chunk are read together, so
-	// that a commit in between cannot hide the chunk from both.
-	c.s.mu.RLock()
-	n, err := c.nodeLocked()
-	var ref *ChunkRef
-	edited := false
-	if err == nil {
-		ref, edited = c.s.sessionChunkLocked(n, idx)
-	}
-	c.s.mu.RUnlock()
-	if err == nil && !edited {
-		ref, err = c.s.storedChunkRef(ctx, n, idx)
-	}
-	if err != nil || ref == nil {
-		return nil, false, err
-	}
-	// Chunk sizes are known from the manifest, so suffix ranges (for
-	// shard indexes) need no extra request.
-	off, length := r.Offset, r.Length
-	if off < 0 {
-		length = -off
-		off += int64(ref.Size()) // out of range if the suffix is longer than the chunk
-	} else if length == 0 {
-		length = -1
-	}
-	data, err := c.s.repo.fetchChunk(c.s.repo.reqChunk(ctx, n.Path, idx), ref, off, length)
-	return data, err == nil, err
-}
-
-// SetChunk and DeleteChunk make chunkSource a zarr.ChunkWriter for
-// writable sessions.
-func (c *chunkSource) SetChunk(ctx context.Context, coords []uint64, data []byte) error {
-	idx, err := chunkIndices(coords)
-	if err != nil {
-		return err
-	}
-	n, err := c.prepareWrite(ctx)
-	if err != nil {
-		return err
-	}
-	return c.s.putChunk(ctx, n, idx, data, c.checkWrite)
-}
-
-func (c *chunkSource) DeleteChunk(ctx context.Context, coords []uint64) error {
-	idx, err := chunkIndices(coords)
-	if err != nil {
-		return err
-	}
-	n, err := c.prepareWrite(ctx)
-	if err != nil {
-		return err
-	}
-	if err := c.s.checkCoords(n, idx); err != nil {
-		return err
-	}
-	return c.s.setChunkRef(n.Path, idx, nil, c.checkWrite)
+	return attrs, nil
 }

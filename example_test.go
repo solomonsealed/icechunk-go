@@ -8,6 +8,7 @@ import (
 	"math"
 
 	icechunk "github.com/solomonsealed/icechunk-go"
+	"github.com/solomonsealed/icechunk-go/icezarr"
 	"github.com/solomonsealed/icechunk-go/storage"
 	zarr "github.com/solomonsealed/zarr-go"
 )
@@ -26,12 +27,12 @@ func ExampleSession_Commit() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	temp, err := s.CreateArray(ctx, "temperature", zarr.ArraySpec{
+	temp, err := icezarr.CreateArray(ctx, s, "temperature", zarr.ArraySpec{
 		Shape: []uint64{2, 2, 3}, ChunkShape: []uint64{1, 2, 3}, // a chunk a day
 		DataType: "float32", FillValue: math.NaN(),
 		DimensionNames: []string{"time", "lat", "lon"},
 		Attributes:     map[string]any{"units": "degC"},
-	})
+	}, nil)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -69,12 +70,12 @@ func weatherStorage(ctx context.Context) storage.Storage {
 	if err != nil {
 		log.Fatal(err)
 	}
-	temp, err := s.CreateArray(ctx, "temperature", zarr.ArraySpec{
+	temp, err := icezarr.CreateArray(ctx, s, "temperature", zarr.ArraySpec{
 		Shape: []uint64{2, 2, 3}, ChunkShape: []uint64{1, 2, 3},
 		DataType: "float32", FillValue: math.NaN(),
 		DimensionNames: []string{"time", "lat", "lon"},
 		Attributes:     map[string]any{"units": "degC"},
-	})
+	}, nil)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -89,47 +90,6 @@ func weatherStorage(ctx context.Context) storage.Storage {
 		log.Fatal(err)
 	}
 	return st
-}
-
-// Reading a region of an array into Go values.
-func ExampleSession_OpenArray() {
-	ctx := context.Background()
-	// The repository the Session.Commit example writes.
-	repo, err := icechunk.Open(ctx, weatherStorage(ctx), nil)
-	if err != nil {
-		log.Fatal(err)
-	}
-	s, err := repo.ReadonlySession(ctx, icechunk.AtBranch("main")) // or AtTag, AtSnapshot
-	if err != nil {
-		log.Fatal(err)
-	}
-	temp, err := s.OpenArray(ctx, "temperature")
-	if err != nil {
-		log.Fatal(err)
-	}
-	// Day 0, both latitudes, the first two longitudes.
-	region, err := temp.Read(ctx, []uint64{0, 0, 0}, []uint64{1, 2, 2}) // start, count
-	if err != nil {
-		log.Fatal(err)
-	}
-	values, err := zarr.Convert[float32](region) // in row-major order
-	if err != nil {
-		log.Fatal(err)
-	}
-	fmt.Println(region.Shape, values)
-	// Day 1 was never written, so it reads as the fill value.
-	region, err = temp.Read(ctx, []uint64{1, 0, 0}, []uint64{1, 1, 1})
-	if err != nil {
-		log.Fatal(err)
-	}
-	values, err = zarr.Convert[float32](region)
-	if err != nil {
-		log.Fatal(err)
-	}
-	fmt.Println(values)
-	// Output:
-	// [1 2 2] [11 12 21 22]
-	// [NaN]
 }
 
 // Session.Store is a Zarr v3 key/value view of the session, with
@@ -207,10 +167,10 @@ func ExampleCreateWithConfig() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	arr, err := s.CreateArray(ctx, "/elevation", zarr.ArraySpec{
+	arr, err := icezarr.CreateArray(ctx, s, "/elevation", zarr.ArraySpec{
 		Shape: []uint64{60, 60}, ChunkShape: []uint64{10, 10},
 		DataType: "int16", FillValue: 0, DimensionNames: []string{"y", "x"},
-	})
+	}, nil)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -250,10 +210,10 @@ func ExampleRepository_SetManifestSplitting() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	arr, err := s.CreateArray(ctx, "/elevation", zarr.ArraySpec{
+	arr, err := icezarr.CreateArray(ctx, s, "/elevation", zarr.ArraySpec{
 		Shape: []uint64{60, 60}, ChunkShape: []uint64{10, 10},
 		DataType: "int16", FillValue: 0, DimensionNames: []string{"y", "x"},
-	})
+	}, nil)
 	if err != nil {
 		log.Fatal(err)
 	}

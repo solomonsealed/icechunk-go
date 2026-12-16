@@ -15,6 +15,7 @@ import (
 	"time"
 
 	icechunk "github.com/solomonsealed/icechunk-go"
+	"github.com/solomonsealed/icechunk-go/icezarr"
 	"github.com/solomonsealed/icechunk-go/storage"
 	zarr "github.com/solomonsealed/zarr-go"
 )
@@ -51,7 +52,7 @@ func int32Bytes(vals ...int32) []byte {
 func readInt32s(t *testing.T, s *icechunk.Session, path string) []int32 {
 	t.Helper()
 	ctx := context.Background()
-	arr, err := s.OpenArray(ctx, path)
+	arr, err := icezarr.OpenArray(ctx, s, path, nil)
 	if err != nil {
 		t.Fatalf("open %s: %v", path, err)
 	}
@@ -714,14 +715,14 @@ func TestWriteStoresRepairedMetadata(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	arr, err := s.OpenArray(ctx, "/a")
+	arr, err := icezarr.OpenArray(ctx, s, "/a", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !arr.Metadata().RepairPending() {
 		t.Fatal("chunk size 0 should need a repair that moves chunks")
 	}
-	early, err := s.OpenArray(ctx, "/a") // opened before the repair is stored
+	early, err := icezarr.OpenArray(ctx, s, "/a", nil) // opened before the repair is stored
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -757,7 +758,7 @@ func TestWriteStoresRepairedMetadata(t *testing.T) {
 		t.Errorf("read back %v", got)
 	}
 	// A handle whose zarr.json was replaced with other chunks must be reopened.
-	stale, err := s.OpenArray(ctx, "/a")
+	stale, err := icezarr.OpenArray(ctx, s, "/a", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -827,7 +828,7 @@ func TestChunkKeyEncodings(t *testing.T) {
 		// are refused, as zarr-python's are there.
 		spec := zarr.ArraySpec{Shape: []uint64{4, 4}, ChunkShape: []uint64{2, 2}, DataType: "int32", ChunkKeyEncoding: enc,
 			Codecs: []zarr.CodecSpec{{Name: "bytes", Configuration: []byte(`{"endian": "little"}`)}}}
-		arr, err := s.CreateArray(ctx, "/x", spec)
+		arr, err := icezarr.CreateArray(ctx, s, "/x", spec, nil)
 		if err != nil {
 			t.Fatalf("create with %+v: %v", enc, err)
 		}
@@ -848,7 +849,7 @@ func TestChunkKeyEncodings(t *testing.T) {
 		}
 	}
 	spec := zarr.ArraySpec{Shape: []uint64{4, 4}, ChunkShape: []uint64{2, 2}, DataType: "int32", ChunkKeyEncoding: zarr.ChunkKeyEncoding{Name: "default", Separator: "/"}}
-	arr, err := s.CreateArray(ctx, "/ok", spec)
+	arr, err := icezarr.CreateArray(ctx, s, "/ok", spec, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

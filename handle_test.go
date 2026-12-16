@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	icechunk "github.com/solomonsealed/icechunk-go"
+	"github.com/solomonsealed/icechunk-go/icezarr"
 	"github.com/solomonsealed/icechunk-go/storage"
 	zarr "github.com/solomonsealed/zarr-go"
 )
@@ -46,7 +47,7 @@ func handleRepo(t *testing.T, committed bool) (*icechunk.Repository, *icechunk.S
 
 func mustOpen(t *testing.T, s *icechunk.Session, path string) *zarr.Array {
 	t.Helper()
-	arr, err := s.OpenArray(context.Background(), path)
+	arr, err := icezarr.OpenArray(context.Background(), s, path, nil)
 	if err != nil {
 		t.Fatalf("open %s: %v", path, err)
 	}
