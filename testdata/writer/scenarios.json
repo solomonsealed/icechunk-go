@@ -308,7 +308,7 @@
   ]
  },
  "paths": {
-  "description": "Node names whose bytewise and component-wise sort orders differ, unicode names, names that look like chunk keys, deep nesting, and replacing a group (with children) by an array, so Go-encoded snapshots must stay searchable by upstream. Then a node whose parents were never written, which deleting the empty path above it leaves, as upstream's store deletes only a node that is there.",
+  "description": "Node names whose bytewise and component-wise sort orders differ, unicode names, names that look like chunk keys, deep nesting, and replacing a group (with children) by an array, so Go-encoded snapshots must stay searchable by upstream. Then a node whose parents were never written, which deleting or overwriting the empty path above it leaves, as upstream's store deletes only a node that is there, and which overwriting that path once it holds a group deletes.",
   "steps": [
    {"op": "open", "session": "s1", "branch": "main"},
    {"op": "create_group", "session": "s1", "path": "/", "attributes": {}},
@@ -351,7 +351,13 @@
    {"op": "open", "session": "s3", "branch": "main"},
    {"op": "set_metadata", "session": "s3", "path": "/orphans/a/child", "zarr_json": {"zarr_format": 3, "node_type": "group", "attributes": {"orphan": true}}},
    {"op": "delete_node", "session": "s3", "path": "/orphans/a"},
-   {"op": "commit", "session": "s3", "message": "delete a path with no node"}
+   {"op": "commit", "session": "s3", "message": "delete a path with no node"},
+   {"op": "open", "session": "s4", "branch": "main"},
+   {"op": "create_group", "session": "s4", "path": "/orphans/a", "attributes": {"over": "nothing"}, "overwrite": true},
+   {"op": "commit", "session": "s4", "message": "overwrite a path with no node"},
+   {"op": "open", "session": "s5", "branch": "main"},
+   {"op": "create_array", "session": "s5", "path": "/orphans/a", "spec": {"shape": [2], "data_type": "int8", "fill_value": 3}, "overwrite": true},
+   {"op": "commit", "session": "s5", "message": "overwrite a group with children"}
   ]
  },
  "repairs": {

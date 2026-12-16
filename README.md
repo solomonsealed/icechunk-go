@@ -35,7 +35,9 @@ library; see
   a caller can stop early with bounded memory. `icezarr.NewStore` makes a
   session a zarr-go store, as icechunk-python's `session.store` is a
   zarr-python store, so zarr-go's own `OpenArray`, `CreateArray`, groups,
-  `Append`, `Resize` and `SetAttributes` work on a repository.
+  `Append`, `Resize` and `SetAttributes` work on a repository. Creating a
+  node with `Overwrite` clears the path as zarr-python does on
+  `session.store`, through `Store.DeleteDir`.
   Arrays come from [zarr-go](https://github.com/solomonsealed/zarr-go): every
   zarr-python data type and codec (plus the zarr-extensions types such as
   bfloat16 and float8), sharding with partial reads and writes, regular and

@@ -46,6 +46,7 @@ type Store struct {
 var (
 	_ zarr.WritableStore = (*Store)(nil)
 	_ zarr.ListableStore = (*Store)(nil)
+	_ zarr.DirDeleter    = (*Store)(nil)
 )
 
 // NewStore returns the session's Zarr hierarchy as a zarr-go store.
