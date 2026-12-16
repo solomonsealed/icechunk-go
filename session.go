@@ -321,7 +321,7 @@ func (c *chunkSource) replaced() error {
 // prepareWrite runs before a chunk is written or deleted through the array
 // and returns the array's node. When the node's zarr.json is not the one
 // last vetted, the session may have replaced it since the array was opened:
-// vet then checks it again. And, as zarr-python 3.4.1 does through
+// vet then checks it again. And, as zarr-python 3.4.2 does through
 // upstream's store, a stored document whose repair moves chunks (a chunk
 // size of 0 read as 1, or as the inner chunk size of a shard; see
 // zarr.Metadata.RepairPending) is stored repaired before the first chunk,

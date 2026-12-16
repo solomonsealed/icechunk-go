@@ -135,7 +135,7 @@ func parseNodeMetadata(doc []byte) (NodeType, *arrayEdit, error) {
 // numChunks counts the chunks along each axis of a chunk grid as upstream
 // does (ArrayMetadata::num_chunks), accepting and refusing the same
 // documents. Regular chunk sizes must be integers >= 0; a size of 0 gives
-// no chunks (zarr-python 3.4.1 reads it as 1 and stores that before writing
+// no chunks (zarr-python 3.4.2 reads it as 1 and stores that before writing
 // chunks; see chunkSource.prepareWrite). Rectilinear axes must be lists of
 // edge lengths, each any number (zarr-python 3.2 wrote integral floats) or
 // a run [length, count] whose count is an integer >= 0.

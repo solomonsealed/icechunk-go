@@ -42,7 +42,7 @@ library; see
   rectilinear grids, and NumPy-style selections (`Array.Get`,
   `GetCoordinates`, `GetMask`, `GetBlocks` and their `Set` counterparts).
   `zarr.RegisterCodec` adds codecs. Metadata older zarr-python releases
-  stored is read as zarr-python 3.4.1 reads it (chunk sizes of 0 as 1, float
+  stored is read as zarr-python 3.4.2 reads it (chunk sizes of 0 as 1, float
   rectilinear edges as integers), and a repair that moves chunks is stored
   before the first chunk write, as zarr-python does through upstream's
   store.
@@ -384,7 +384,7 @@ open an issue, which is worth doing for anything long-lived.
 - `testdata/upstream`: upstream's own on-disk compatibility fixtures. The tests
   assert the same facts as upstream's `test_can_read_old.py`.
 - `testdata/generated`: repositories written by icechunk-python 2.4.2 (with
-  zarr-python 3.4.1; `testdata/requirements.txt` pins the environment) via
+  zarr-python 3.4.2; `testdata/requirements.txt` pins the environment) via
   `testdata/generate.py` (every data type and codec above, sharding,
   rectilinear grids, 2000 dictionary-compressed virtual chunks, checksums,
   spec v1 and v2, and in `features-*` deleted, reset, amended, detached and
@@ -446,7 +446,7 @@ open an issue, which is worth doing for anything long-lived.
   with each feature flag disabled (set by icechunk-python in the scenario's
   starting repository, `testdata/writer/initial`), tricky node names,
   single-change commits for the HTTP write endpoints, and `zarr.json`
-  documents older zarr-python releases stored: the repairs zarr-python 3.4.1
+  documents older zarr-python releases stored: the repairs zarr-python 3.4.2
   stores before writing, the chunk grids upstream refuses and the chunk key
   encodings it cannot address). `TestWriterScenarios` runs each
   with the Go writer, and again through zarr-go on an `icezarr` store as

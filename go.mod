@@ -5,7 +5,7 @@ go 1.26
 require (
 	github.com/google/flatbuffers v25.12.19+incompatible
 	github.com/klauspost/compress v1.20.5
-	github.com/solomonsealed/zarr-go v0.0.0-20261031053404-f45e6850e792
+	github.com/solomonsealed/zarr-go v0.0.0-20261215222535-5525d66c5047
 )
 
-require github.com/ulikunitz/xz v0.5.17 // indirect
+require github.com/ulikunitz/xz v0.5.18 // indirect
