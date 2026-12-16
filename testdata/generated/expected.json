@@ -1,8 +1,8 @@
 {
  "_meta": {
   "icechunk": "2.4.2",
-  "zarr": "3.4.1",
-  "numpy": "2.5.4",
+  "zarr": "3.4.2",
+  "numpy": "2.5.5",
   "commit_properties": {
    "author": "icechunk-go generator",
    "count": 42,
