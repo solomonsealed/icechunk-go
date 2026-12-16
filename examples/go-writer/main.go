@@ -18,6 +18,7 @@ import (
 	"time"
 
 	icechunk "github.com/solomonsealed/icechunk-go"
+	"github.com/solomonsealed/icechunk-go/icezarr"
 	"github.com/solomonsealed/icechunk-go/storage"
 	"github.com/solomonsealed/icechunk-go/storage/httpstore"
 	zarr "github.com/solomonsealed/zarr-go"
@@ -54,24 +55,18 @@ func main() {
 	check(err)
 	s, err := repo.WritableSession(ctx, "main")
 	check(err)
+	// zarr-go reads and writes the session through icezarr, as zarr-python
+	// does through icechunk-python's session.store.
+	store := icezarr.NewStore(s)
 
-	temp, err := s.OpenArray(ctx, "/temperature")
-	if errors.Is(err, icechunk.ErrNodeNotFound) {
-		temp, err = createArrays(ctx, s)
+	temp, err := zarr.OpenArray(ctx, store, "temperature", nil)
+	if errors.Is(err, zarr.ErrNotFound) {
+		temp, err = createArrays(ctx, store)
 	}
 	check(err)
 
-	// Grow the time axis by one day, then write it.
+	// Append one day along the time axis.
 	day := temp.Shape()[0]
-	meta, err := zarr.ArraySpec{
-		Shape: []uint64{day + 1, ny, nx}, ChunkShape: []uint64{1, ny, nx}, DataType: "float32",
-		FillValue: math.NaN(), DimensionNames: []string{"time", "lat", "lon"},
-		Attributes: map[string]any{"units": "degC"},
-	}.Metadata()
-	check(err)
-	check(s.SetMetadata(ctx, "/temperature", meta))
-	temp, err = s.OpenArray(ctx, "/temperature")
-	check(err)
 	values := make([]float32, ny*nx)
 	for y := 0; y < ny; y++ {
 		lat := -89 + 178*float64(y)/(ny-1)
@@ -82,7 +77,7 @@ func main() {
 	}
 	nd, err := zarr.FromSlice([]uint64{1, ny, nx}, values)
 	check(err)
-	check(temp.Write(ctx, []uint64{day, 0, 0}, nd))
+	check(temp.Append(ctx, nd, 0))
 
 	id, err := s.Commit(ctx, fmt.Sprintf("add day %d", day), &icechunk.CommitOptions{
 		Metadata: map[string]any{"written_at": time.Now().UTC().Format(time.RFC3339), "day": day},
@@ -92,9 +87,11 @@ func main() {
 	fmt.Printf("committed day %d as snapshot %s\n", day, id)
 }
 
-// createArrays sets up the coordinates and an empty temperature array.
-func createArrays(ctx context.Context, s *icechunk.Session) (*zarr.Array, error) {
-	if err := s.CreateGroup(ctx, "/", map[string]any{"title": "icechunk-go demo"}); err != nil {
+// createArrays sets up the root group, the coordinates and an empty
+// temperature array.
+func createArrays(ctx context.Context, store *icezarr.Store) (*zarr.Array, error) {
+	root, err := zarr.CreateGroup(ctx, store, "", zarr.GroupSpec{Attributes: map[string]any{"title": "icechunk-go demo"}}, nil)
+	if err != nil {
 		return nil, err
 	}
 	for _, c := range []struct {
@@ -102,7 +99,7 @@ func createArrays(ctx context.Context, s *icechunk.Session) (*zarr.Array, error)
 		n      int
 		lo, hi float64
 	}{{"lat", ny, -89, 89}, {"lon", nx, -179, 179}} {
-		arr, err := s.CreateArray(ctx, "/"+c.name, zarr.ArraySpec{Shape: []uint64{uint64(c.n)}, DataType: "float32", DimensionNames: []string{c.name}})
+		arr, err := root.CreateArray(ctx, c.name, zarr.ArraySpec{Shape: []uint64{uint64(c.n)}, DataType: "float32", DimensionNames: []string{c.name}}, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -110,11 +107,11 @@ func createArrays(ctx context.Context, s *icechunk.Session) (*zarr.Array, error)
 			return nil, err
 		}
 	}
-	return s.CreateArray(ctx, "/temperature", zarr.ArraySpec{
+	return root.CreateArray(ctx, "temperature", zarr.ArraySpec{
 		Shape: []uint64{0, ny, nx}, ChunkShape: []uint64{1, ny, nx}, DataType: "float32",
 		FillValue: math.NaN(), DimensionNames: []string{"time", "lat", "lon"},
 		Attributes: map[string]any{"units": "degC"},
-	})
+	}, nil)
 }
 
 func linspace(a, b float64, n int) *zarr.NDArray {

@@ -12,6 +12,13 @@
 //	                               so any Zarr client can read the repository;
 //	                               HEAD answers from sizes, without the value
 //
+// With Service.WriteToken set, requests carrying "Authorization: Bearer
+// <WriteToken>" can also write, each request in one commit (rebased onto
+// concurrent commits that do not conflict):
+//
+//	POST /arrays/<path>?branch=main&message=...   create an array (JSON spec)
+//	PUT  /array/<path>?branch=main&message=...    write a region (JSON values)
+//
 // <ref> is a branch, a tag or a snapshot id (tried in that order); in
 // /zarr/ paths, escape "/" inside ref names as %2F. The
 // package does not depend on net/http: Service.Handle takes and returns
@@ -57,7 +64,7 @@ type Service struct {
 	DefaultRef string
 	// MaxElements bounds the size of /array responses (default 4 Mi elements).
 	MaxElements uint64
-	// WriteToken enables the write endpoints (see write.go) for requests
+	// WriteToken enables the write endpoints (see the package doc) for requests
 	// carrying "Authorization: Bearer <WriteToken>". Empty disables writes.
 	WriteToken string
 }

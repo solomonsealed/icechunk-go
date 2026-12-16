@@ -2,13 +2,174 @@ package icechunk_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log"
+	"math"
 
 	icechunk "github.com/solomonsealed/icechunk-go"
 	"github.com/solomonsealed/icechunk-go/storage"
 	zarr "github.com/solomonsealed/zarr-go"
 )
+
+// Writing an array and committing it. A commit publishes every change of
+// the session in one snapshot, or none of them.
+func ExampleSession_Commit() {
+	ctx := context.Background()
+	// storage.NewLocal("./weather") for a directory, or an object store
+	// from package storage/httpstore.
+	repo, err := icechunk.Create(ctx, storage.NewMemory(nil), nil)
+	if err != nil {
+		log.Fatal(err)
+	}
+	s, err := repo.WritableSession(ctx, "main")
+	if err != nil {
+		log.Fatal(err)
+	}
+	temp, err := s.CreateArray(ctx, "temperature", zarr.ArraySpec{
+		Shape: []uint64{2, 2, 3}, ChunkShape: []uint64{1, 2, 3}, // a chunk a day
+		DataType: "float32", FillValue: math.NaN(),
+		DimensionNames: []string{"time", "lat", "lon"},
+		Attributes:     map[string]any{"units": "degC"},
+	})
+	if err != nil {
+		log.Fatal(err)
+	}
+	day, err := zarr.FromSlice([]uint64{1, 2, 3}, []float32{11, 12, 13, 21, 22, 23})
+	if err != nil {
+		log.Fatal(err)
+	}
+	if err := temp.Write(ctx, []uint64{0, 0, 0}, day); err != nil {
+		log.Fatal(err)
+	}
+	id, err := s.Commit(ctx, "add day 0", nil)
+	if err != nil {
+		log.Fatal(err)
+	}
+	for info, err := range repo.Ancestry(ctx, icechunk.AtBranch("main")) {
+		if err != nil {
+			log.Fatal(err)
+		}
+		fmt.Printf("%s (the new commit: %t)\n", info.Message, info.ID == id)
+	}
+	// Output:
+	// add day 0 (the new commit: true)
+	// Repository initialized (the new commit: false)
+}
+
+// weatherStorage returns a storage holding the repository the
+// Session.Commit example writes.
+func weatherStorage(ctx context.Context) storage.Storage {
+	st := storage.NewMemory(nil)
+	repo, err := icechunk.Create(ctx, st, nil)
+	if err != nil {
+		log.Fatal(err)
+	}
+	s, err := repo.WritableSession(ctx, "main")
+	if err != nil {
+		log.Fatal(err)
+	}
+	temp, err := s.CreateArray(ctx, "temperature", zarr.ArraySpec{
+		Shape: []uint64{2, 2, 3}, ChunkShape: []uint64{1, 2, 3},
+		DataType: "float32", FillValue: math.NaN(),
+		DimensionNames: []string{"time", "lat", "lon"},
+		Attributes:     map[string]any{"units": "degC"},
+	})
+	if err != nil {
+		log.Fatal(err)
+	}
+	day, err := zarr.FromSlice([]uint64{1, 2, 3}, []float32{11, 12, 13, 21, 22, 23})
+	if err != nil {
+		log.Fatal(err)
+	}
+	if err := temp.Write(ctx, []uint64{0, 0, 0}, day); err != nil {
+		log.Fatal(err)
+	}
+	if _, err := s.Commit(ctx, "add day 0", nil); err != nil {
+		log.Fatal(err)
+	}
+	return st
+}
+
+// Reading a region of an array into Go values.
+func ExampleSession_OpenArray() {
+	ctx := context.Background()
+	// The repository the Session.Commit example writes.
+	repo, err := icechunk.Open(ctx, weatherStorage(ctx), nil)
+	if err != nil {
+		log.Fatal(err)
+	}
+	s, err := repo.ReadonlySession(ctx, icechunk.AtBranch("main")) // or AtTag, AtSnapshot
+	if err != nil {
+		log.Fatal(err)
+	}
+	temp, err := s.OpenArray(ctx, "temperature")
+	if err != nil {
+		log.Fatal(err)
+	}
+	// Day 0, both latitudes, the first two longitudes.
+	region, err := temp.Read(ctx, []uint64{0, 0, 0}, []uint64{1, 2, 2}) // start, count
+	if err != nil {
+		log.Fatal(err)
+	}
+	values, err := zarr.Convert[float32](region) // in row-major order
+	if err != nil {
+		log.Fatal(err)
+	}
+	fmt.Println(region.Shape, values)
+	// Day 1 was never written, so it reads as the fill value.
+	region, err = temp.Read(ctx, []uint64{1, 0, 0}, []uint64{1, 1, 1})
+	if err != nil {
+		log.Fatal(err)
+	}
+	values, err = zarr.Convert[float32](region)
+	if err != nil {
+		log.Fatal(err)
+	}
+	fmt.Println(values)
+	// Output:
+	// [1 2 2] [11 12 21 22]
+	// [NaN]
+}
+
+// Session.Store is a Zarr v3 key/value view of the session, with
+// upstream's key layout, for Zarr libraries to read and write through.
+// Package icezarr adapts it to zarr-go's store interfaces.
+func ExampleSession_Store() {
+	ctx := context.Background()
+	repo, err := icechunk.Open(ctx, weatherStorage(ctx), nil)
+	if err != nil {
+		log.Fatal(err)
+	}
+	s, err := repo.ReadonlySession(ctx, icechunk.AtBranch("main"))
+	if err != nil {
+		log.Fatal(err)
+	}
+	store := s.Store()
+	// Node by node, a node's zarr.json before its chunks.
+	for key, err := range store.WalkKeys(ctx, "temperature/") {
+		if err != nil {
+			log.Fatal(err)
+		}
+		fmt.Println(key)
+	}
+	doc, err := store.Get(ctx, "temperature/zarr.json")
+	if err != nil {
+		log.Fatal(err)
+	}
+	var meta struct {
+		Shape      []uint64       `json:"shape"`
+		Attributes map[string]any `json:"attributes"`
+	}
+	if err := json.Unmarshal(doc, &meta); err != nil {
+		log.Fatal(err)
+	}
+	fmt.Println(meta.Shape, meta.Attributes)
+	// Output:
+	// temperature/zarr.json
+	// temperature/c/0/0/0
+	// [2 2 3] map[units:degC]
+}
 
 // printManifests prints the region of the chunk grid each manifest of the
 // array at path covers in snapshot id.

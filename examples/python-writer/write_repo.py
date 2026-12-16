@@ -1,7 +1,8 @@
 """Write an Icechunk repository with icechunk-python for Go programs to read.
 
-This is the write half of the setup: Python (or Rust) owns commits,
-conflict handling and maintenance; Go reads, e.g. from a Cloudflare Worker.
+Go reads the repository, e.g. from a Cloudflare Worker, and can append to it
+too: ../go-writer is the Go counterpart of this script. Maintenance (garbage
+collection, expiration, configuration) stays with Python or Rust.
 
     pip install icechunk zarr numpy
 
