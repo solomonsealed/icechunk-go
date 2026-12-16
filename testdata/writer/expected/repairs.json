@@ -1,8 +1,8 @@
 {
  "_meta": {
   "icechunk": "2.4.2",
-  "numpy": "2.5.4",
-  "zarr": "3.4.1"
+  "numpy": "2.5.5",
+  "zarr": "3.4.2"
  },
  "canonical": {
   "ancestry": {
@@ -1589,6 +1589,10 @@
   "ok",
   "error:invalid",
   "ok",
-  "error:invalid"
+  "error:invalid",
+  "ok",
+  "ok",
+  "error:invalid",
+  "error:other"
  ]
 }
