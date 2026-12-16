@@ -112,6 +112,16 @@ func (s *Store) Delete(ctx context.Context, key string) error {
 	return writeErr(err)
 }
 
+// DeleteDir clears a path as upstream's store does for zarr-python's
+// delete_dir, which zarr-go calls in its place when creating a node with
+// Overwrite: it deletes the node at prefix with everything below it, or
+// the chunks under a prefix inside an array's chunk keys, and nothing
+// otherwise, not even nodes below a path that has none (see
+// icechunk.Store.DeleteDir).
+func (s *Store) DeleteDir(ctx context.Context, prefix string) error {
+	return writeErr(s.st.DeleteDir(ctx, prefix))
+}
+
 // writeErr makes a write refused for want of a writable session or storage
 // an error wrapping zarr.ErrReadOnly too.
 func writeErr(err error) error {

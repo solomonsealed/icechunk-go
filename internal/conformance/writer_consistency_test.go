@@ -499,17 +499,8 @@ func (r zarrRunner) do(ctx context.Context, st step) error {
 	case "set_chunk":
 		return store.Set(ctx, chunkKey(), rawBytes(st.Seed, st.Size))
 	}
-	// delete_node: zarr-python's Store.delete_dir, every key below the path.
-	keys, err := store.List(ctx, key(""))
-	if err != nil {
-		return err
-	}
-	for _, k := range keys {
-		if err := store.Delete(ctx, k); err != nil {
-			return err
-		}
-	}
-	return nil
+	// delete_node: the store's delete_dir.
+	return store.DeleteDir(ctx, path)
 }
 
 // splitRules converts split_sizes, as upstream serializes them, to split

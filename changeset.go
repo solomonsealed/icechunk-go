@@ -434,7 +434,9 @@ func (s *Session) ensureParents(ctx context.Context, path string) error {
 }
 
 // DeleteNode deletes the array or group at path; deleting a group deletes
-// everything below it. Deleting a missing node is not an error.
+// everything below it. Deleting a missing node is not an error, and
+// deletes nothing, as upstream's session has it: not even nodes below the
+// path, which writing a zarr.json without its parents leaves.
 func (s *Session) DeleteNode(ctx context.Context, path string) error {
 	if _, err := s.writable(); err != nil {
 		return err
@@ -451,6 +453,11 @@ func (s *Session) DeleteNode(ctx context.Context, path string) error {
 	defer s.mu.Unlock()
 	if s.cs == nil {
 		return ErrReadOnlySession // committed meanwhile
+	}
+	if _, err := s.nodeLocked(path); errors.Is(err, ErrNodeNotFound) {
+		return nil
+	} else if err != nil {
+		return err
 	}
 	s.gen++
 	for _, n := range all {
