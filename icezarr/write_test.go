@@ -68,7 +68,7 @@ var spec = zarr.ArraySpec{DataType: "int32", FillValue: int32(-1)}
 
 // A daily writer's workflow through zarr-go: a group, an array appended to
 // day by day, attributes. Committed, it reads the same through
-// Session.OpenArray, and the handle reads the commit but no longer writes.
+// OpenArray, and the handle reads the commit but no longer writes.
 func TestAppendAndAttributes(t *testing.T) {
 	ctx := context.Background()
 	repo, w := newRepo(t)
@@ -100,12 +100,12 @@ func TestAppendAndAttributes(t *testing.T) {
 
 	want := []int32{1, 2, 3, 11, 12, 13, 21, 22, 23}
 	r := readonly(t, repo)
-	arr, err := r.OpenArray(ctx, "/weather/temperature")
+	arr, err := icezarr.OpenArray(ctx, r, "/weather/temperature", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got := values(t, arr); !slices.Equal(got, want) || !slices.Equal(arr.Shape(), []uint64{3, 3}) {
-		t.Errorf("Session.OpenArray reads %v %v, want %v", arr.Shape(), got, want)
+		t.Errorf("OpenArray reads %v %v, want %v", arr.Shape(), got, want)
 	}
 	if attrs, err := r.Attributes("/weather/temperature"); err != nil || attrs["units"] != "degC" {
 		t.Errorf("attributes %v, %v", attrs, err)
@@ -208,7 +208,7 @@ func TestResize(t *testing.T) {
 		t.Errorf("after shrinking and growing: %v, want %v", got, want)
 	}
 	commit(t, w)
-	arr, err := readonly(t, repo).OpenArray(ctx, "/a")
+	arr, err := icezarr.OpenArray(ctx, readonly(t, repo), "/a", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

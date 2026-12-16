@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	icechunk "github.com/solomonsealed/icechunk-go"
+	"github.com/solomonsealed/icechunk-go/icezarr"
 	"github.com/solomonsealed/icechunk-go/storage"
 	zarr "github.com/solomonsealed/zarr-go"
 )
@@ -25,7 +26,7 @@ func readAllArrays(t *testing.T, s *icechunk.Session) map[string]*zarr.NDArray {
 		if n.Type != icechunk.ArrayNode {
 			continue
 		}
-		arr, err := s.OpenArray(ctx, n.Path)
+		arr, err := icezarr.OpenArray(ctx, s, n.Path, nil)
 		if err != nil {
 			continue // arrays the reader cannot decode are not compared
 		}
@@ -91,7 +92,7 @@ func TestWriteOnPythonRepos(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			arr, err := s.OpenArray(ctx, tc.array)
+			arr, err := icezarr.OpenArray(ctx, s, tc.array, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -176,7 +177,7 @@ func TestWriteOnPythonRepos(t *testing.T) {
 
 func mustArray(t *testing.T, s *icechunk.Session, path string) *zarr.Array {
 	t.Helper()
-	a, err := s.OpenArray(context.Background(), path)
+	a, err := icezarr.OpenArray(context.Background(), s, path, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

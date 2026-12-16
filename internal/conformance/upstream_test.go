@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	icechunk "github.com/solomonsealed/icechunk-go"
+	"github.com/solomonsealed/icechunk-go/icezarr"
 	"github.com/solomonsealed/icechunk-go/storage"
 	zarr "github.com/solomonsealed/zarr-go"
 )
@@ -40,7 +41,7 @@ func messages(t *testing.T, repo *icechunk.Repository, v icechunk.Version) []str
 func readFloats(t *testing.T, s *icechunk.Session, path string) []float64 {
 	t.Helper()
 	ctx := context.Background()
-	arr, err := s.OpenArray(ctx, path)
+	arr, err := icezarr.OpenArray(ctx, s, path, nil)
 	if err != nil {
 		t.Fatalf("open array %s: %v", path, err)
 	}
@@ -287,7 +288,7 @@ func TestReadExpiredRepo(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			arr, err := s.OpenArray(ctx, "group1/data")
+			arr, err := icezarr.OpenArray(ctx, s, "group1/data", nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -346,7 +347,7 @@ func TestRepoInfoDetails(t *testing.T) {
 	}
 	// The zarr layer sees the stored metadata.
 	s, _ := repo.ReadonlySession(ctx, icechunk.AtBranch("main"))
-	arr, err := s.OpenArray(ctx, "/group1/big_chunks")
+	arr, err := icezarr.OpenArray(ctx, s, "/group1/big_chunks", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	icechunk "github.com/solomonsealed/icechunk-go"
+	"github.com/solomonsealed/icechunk-go/icezarr"
 	"github.com/solomonsealed/icechunk-go/storage"
 	zarr "github.com/solomonsealed/zarr-go"
 )
@@ -196,7 +197,7 @@ func TestWriteForPython(t *testing.T) {
 		spec.Shape, spec.ChunkShape = []uint64{13, 11}, []uint64{4, 3}
 		spec.DimensionNames = []string{"y", ""}
 		spec.Attributes = map[string]any{"codec": name}
-		arr, err := s.CreateArray(ctx, "/codecs/"+name, spec)
+		arr, err := icezarr.CreateArray(ctx, s, "/codecs/"+name, spec, nil)
 		must(err)
 		// Leave rows 9.. unwritten so fill values show.
 		data := testData(t, spec.DataType, []uint64{9, 11}, int64(i))

@@ -75,8 +75,9 @@ type Options struct {
 	// refetches on every ref lookup, which always observes the latest commits.
 	RepoInfoTTL time.Duration
 
-	// Concurrency bounds parallel chunk fetches in multi-chunk reads made
-	// through Session.OpenArray. Zero means 16.
+	// Concurrency bounds parallel chunk reads and writes per call of the
+	// arrays that icezarr.OpenArray and icezarr.CreateArray open without
+	// options of their own. Zero means 16.
 	Concurrency int
 
 	// Attribution labels every request to the object store (sent as the

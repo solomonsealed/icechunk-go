@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	icechunk "github.com/solomonsealed/icechunk-go"
+	"github.com/solomonsealed/icechunk-go/icezarr"
 	"github.com/solomonsealed/icechunk-go/storage"
 	"github.com/solomonsealed/icechunk-go/storage/httpstore"
 	zarr "github.com/solomonsealed/zarr-go"
@@ -39,8 +40,8 @@ func TestWriteToS3(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		arr, err := s.CreateArray(ctx, path, zarr.ArraySpec{Shape: []uint64{200}, ChunkShape: []uint64{100}, DataType: "float64",
-			FillValue: 0.0, Codecs: []zarr.CodecSpec{{Name: "bytes", Configuration: []byte(`{"endian": "little"}`)}}})
+		arr, err := icezarr.CreateArray(ctx, s, path, zarr.ArraySpec{Shape: []uint64{200}, ChunkShape: []uint64{100}, DataType: "float64",
+			FillValue: 0.0, Codecs: []zarr.CodecSpec{{Name: "bytes", Configuration: []byte(`{"endian": "little"}`)}}}, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

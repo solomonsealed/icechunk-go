@@ -20,6 +20,7 @@ import (
 	"time"
 
 	icechunk "github.com/solomonsealed/icechunk-go"
+	"github.com/solomonsealed/icechunk-go/icezarr"
 	"github.com/solomonsealed/icechunk-go/storage"
 	zarr "github.com/solomonsealed/zarr-go"
 )
@@ -160,7 +161,7 @@ func TestGeneratedCodecMatrix(t *testing.T) {
 
 func checkArray(t *testing.T, s *icechunk.Session, path string, e expectedArray) {
 	ctx := context.Background()
-	arr, err := s.OpenArray(ctx, path)
+	arr, err := icezarr.OpenArray(ctx, s, path, nil)
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
@@ -325,7 +326,7 @@ func TestShardedPartialReads(t *testing.T) {
 	ctx := context.Background()
 	full := openGenerated(t, "codecs-v2", nil)
 	fs, _ := full.ReadonlySession(ctx, icechunk.AtBranch("main"))
-	farr, _ := fs.OpenArray(ctx, "big/sharded_int16")
+	farr, _ := icezarr.OpenArray(ctx, fs, "big/sharded_int16", nil)
 	all, err := farr.ReadAll(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -337,7 +338,7 @@ func TestShardedPartialReads(t *testing.T) {
 		t.Fatal(err)
 	}
 	s, _ := repo.ReadonlySession(ctx, icechunk.AtBranch("main"))
-	arr, _ := s.OpenArray(ctx, "big/sharded_int16")
+	arr, _ := icezarr.OpenArray(ctx, s, "big/sharded_int16", nil)
 	cs.mu.Lock()
 	cs.requests, cs.bytes = nil, 0
 	cs.mu.Unlock()
@@ -380,7 +381,7 @@ func TestGeneratedVirtualChunks(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			arr, err := s.OpenArray(ctx, "virtual")
+			arr, err := icezarr.OpenArray(ctx, s, "virtual", nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -393,7 +394,7 @@ func TestGeneratedVirtualChunks(t *testing.T) {
 			// "my%20file.bin" is read as "my file.bin"; "?versionId=7#frag" is dropped.
 			var enc expectedArray
 			json.Unmarshal(exp.Repos[name]["main"]["encoded"], &enc)
-			encArr, err := s.OpenArray(ctx, "encoded")
+			encArr, err := icezarr.OpenArray(ctx, s, "encoded", nil)
 			if err != nil {
 				t.Fatal(err)
 			}

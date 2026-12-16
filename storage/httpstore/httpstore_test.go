@@ -26,6 +26,7 @@ import (
 	"time"
 
 	icechunk "github.com/solomonsealed/icechunk-go"
+	"github.com/solomonsealed/icechunk-go/icezarr"
 	"github.com/solomonsealed/icechunk-go/internal/storagetest"
 	"github.com/solomonsealed/icechunk-go/storage"
 	"github.com/solomonsealed/icechunk-go/storage/httpstore"
@@ -62,7 +63,7 @@ func TestHTTPStoreReadsRepo(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	arr, err := s.OpenArray(ctx, "group1/small_chunks")
+	arr, err := icezarr.OpenArray(ctx, s, "group1/small_chunks", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -528,8 +529,8 @@ func TestAttributionUserAgents(t *testing.T) {
 		t.Fatal(err)
 	}
 	s, _ := repo.WritableSession(ctx, "main")
-	arr, err := s.CreateArray(ctx, "/g/temperature", zarr.ArraySpec{Shape: []uint64{300}, ChunkShape: []uint64{100}, DataType: "float64",
-		Codecs: []zarr.CodecSpec{{Name: "bytes", Configuration: []byte(`{"endian": "little"}`)}}})
+	arr, err := icezarr.CreateArray(ctx, s, "/g/temperature", zarr.ArraySpec{Shape: []uint64{300}, ChunkShape: []uint64{100}, DataType: "float64",
+		Codecs: []zarr.CodecSpec{{Name: "bytes", Configuration: []byte(`{"endian": "little"}`)}}}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -557,7 +558,7 @@ func TestAttributionUserAgents(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ra, _ := rs.OpenArray(ctx, "/g/temperature")
+	ra, _ := icezarr.OpenArray(ctx, rs, "/g/temperature", nil)
 	if _, err := ra.ReadAll(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -786,8 +787,8 @@ func TestStorageSettings(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		arr, err := s.CreateArray(ctx, path, zarr.ArraySpec{Shape: []uint64{200}, ChunkShape: []uint64{100}, DataType: "float64",
-			Codecs: []zarr.CodecSpec{{Name: "bytes", Configuration: []byte(`{"endian": "little"}`)}}})
+		arr, err := icezarr.CreateArray(ctx, s, path, zarr.ArraySpec{Shape: []uint64{200}, ChunkShape: []uint64{100}, DataType: "float64",
+			Codecs: []zarr.CodecSpec{{Name: "bytes", Configuration: []byte(`{"endian": "little"}`)}}}, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

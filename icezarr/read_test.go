@@ -69,7 +69,7 @@ func sameND(a, b *zarr.NDArray) bool {
 }
 
 // Every array of every fixture reads the same through zarr-go on the
-// store as through Session.OpenArray, whole and in part.
+// store as through OpenArray, whole and in part.
 func TestReadsLikeSession(t *testing.T) {
 	ctx := context.Background()
 	for _, fixture := range fixtures {
@@ -85,7 +85,7 @@ func TestReadsLikeSession(t *testing.T) {
 				if n.Type != icechunk.ArrayNode {
 					continue
 				}
-				want, err := s.OpenArray(ctx, n.Path)
+				want, err := icezarr.OpenArray(ctx, s, n.Path, nil)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -112,9 +112,9 @@ func TestReadsLikeSession(t *testing.T) {
 						// Both fail: test-repo-v2's virtual chunks point
 						// into a bucket the test does not have.
 					case werr != nil || gerr != nil:
-						t.Errorf("%s %v: Session.OpenArray: %v, zarr-go: %v", n.Path, region, werr, gerr)
+						t.Errorf("%s %v: OpenArray: %v, zarr-go: %v", n.Path, region, werr, gerr)
 					case !sameND(w, g):
-						t.Errorf("%s %v: zarr-go read differs from Session.OpenArray's", n.Path, region)
+						t.Errorf("%s %v: zarr-go read differs from OpenArray's", n.Path, region)
 					default:
 						read++
 					}

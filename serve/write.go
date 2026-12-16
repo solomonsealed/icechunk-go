@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	icechunk "github.com/solomonsealed/icechunk-go"
+	"github.com/solomonsealed/icechunk-go/icezarr"
 	zarr "github.com/solomonsealed/zarr-go"
 )
 
@@ -127,7 +128,7 @@ func (s *Service) write(ctx context.Context, r *Request) (*Response, error) {
 			FillValue: scalarFromJSON(spec.FillValue), Codecs: spec.Codecs, DimensionNames: spec.DimensionNames, Attributes: spec.Attributes,
 		}
 		target := strings.TrimPrefix(path, "/arrays/")
-		if _, err := session.CreateArray(ctx, target, as); err != nil {
+		if _, err := icezarr.CreateArray(ctx, session, target, as, nil); err != nil {
 			return nil, badRequest("%v", err)
 		}
 		message = "create array /" + strings.Trim(target, "/")
@@ -141,7 +142,7 @@ func (s *Service) write(ctx context.Context, r *Request) (*Response, error) {
 			return nil, err
 		}
 		target := strings.TrimPrefix(path, "/array/")
-		arr, err := session.OpenArray(ctx, target)
+		arr, err := icezarr.OpenArray(ctx, session, target, nil)
 		if err != nil {
 			return nil, err
 		}
