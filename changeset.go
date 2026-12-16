@@ -390,7 +390,7 @@ func (s *Session) SetMetadata(ctx context.Context, path string, zarrJSON []byte)
 }
 
 // CreateGroup creates a group with the given attributes (nil for none),
-// creating missing parent groups as zarr-python does.
+// creating missing parent groups as zarr-python does (see CreateNode).
 func (s *Session) CreateGroup(ctx context.Context, path string, attributes map[string]any) error {
 	if attributes == nil {
 		attributes = map[string]any{}
@@ -399,13 +399,28 @@ func (s *Session) CreateGroup(ctx context.Context, path string, attributes map[s
 	if err != nil {
 		return err
 	}
+	return s.CreateNode(ctx, path, doc)
+}
+
+// CreateNode creates the array or group that zarrJSON describes at path,
+// with any missing parent groups, as zarr-python creates nodes. It fails
+// with ErrAlreadyExists if a node is at path, or if a parent is an array.
+// Two creates of one path are not atomic: each checks that the path is
+// free, then writes. SetMetadata writes a zarr.json whatever the path
+// holds, and creates no parents.
+func (s *Session) CreateNode(ctx context.Context, path string, zarrJSON []byte) error {
+	if _, _, err := parseNodeMetadata(zarrJSON); err != nil {
+		return err
+	}
 	if _, err := s.node(path); err == nil {
 		return fmt.Errorf("%w: %s", ErrAlreadyExists, path)
+	} else if !errors.Is(err, ErrNodeNotFound) {
+		return err
 	}
 	if err := s.ensureParents(ctx, path); err != nil {
 		return err
 	}
-	return s.SetMetadata(ctx, path, doc)
+	return s.SetMetadata(ctx, path, zarrJSON)
 }
 
 // ensureParents creates the missing ancestor groups of path.
@@ -638,22 +653,16 @@ func (s *Session) HasUncommittedChanges() bool {
 	return !s.cs.isEmpty()
 }
 
-// CreateArray creates an array from a spec and opens it for writing. As
-// with upstream's store, any chunk key encoding is accepted, but chunks can
-// be written through the array only under the default one (see
-// checkChunkKeys).
+// CreateArray creates an array from a spec, with any missing parent groups
+// (see CreateNode), and opens it for writing. As with upstream's store, any
+// chunk key encoding is accepted, but chunks can be written through the
+// array only under the default one (see checkChunkKeys).
 func (s *Session) CreateArray(ctx context.Context, path string, spec zarr.ArraySpec) (*zarr.Array, error) {
 	doc, err := spec.Metadata()
 	if err != nil {
 		return nil, err
 	}
-	if _, err := s.node(path); err == nil {
-		return nil, fmt.Errorf("%w: %s", ErrAlreadyExists, path)
-	}
-	if err := s.ensureParents(ctx, path); err != nil {
-		return nil, err
-	}
-	if err := s.SetMetadata(ctx, path, doc); err != nil {
+	if err := s.CreateNode(ctx, path, doc); err != nil {
 		return nil, err
 	}
 	return s.OpenArray(ctx, path)

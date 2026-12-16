@@ -165,6 +165,11 @@ func (r *Repository) SpecVersion() int { return r.spec }
 // Storage returns the storage the repository reads from.
 func (r *Repository) Storage() storage.Storage { return r.storage }
 
+// Options returns the options the repository was opened or created with.
+// The map of VirtualChunkContainers is shared, not copied: treat it as
+// read-only.
+func (r *Repository) Options() Options { return r.opts }
+
 func (r *Repository) fetchRepoInfo(ctx context.Context) (*RepoInfo, error) {
 	raw, err := r.storage.Get(r.req(ctx), repoInfoPath, nil)
 	if err != nil {

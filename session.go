@@ -13,6 +13,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/solomonsealed/icechunk-go/internal/pyjson"
 	zarr "github.com/solomonsealed/zarr-go"
 )
 
@@ -253,13 +254,20 @@ func (s *Session) OpenArray(ctx context.Context, path string) (*zarr.Array, erro
 	return zarr.NewArrayFromMetadata(meta, src, &zarr.Options{Concurrency: s.repo.opts.Concurrency})
 }
 
-// Attributes returns the attributes of the array or group at path.
+// Attributes returns the attributes of the array or group at path, as
+// zarr-python reads them: integers exact (as int64, as uint64 above
+// int64's range, or as json.Number beyond 64 bits), other numbers as
+// float64, Python's bare NaN, Infinity and -Infinity included.
 func (s *Session) Attributes(path string) (map[string]any, error) {
 	n, err := s.node(path)
 	if err != nil {
 		return nil, err
 	}
-	return zarr.Attributes(n.ZarrMetadata)
+	attrs, err := pyjson.Attributes(n.ZarrMetadata)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %s: %v", ErrInvalidMetadata, n.Path, err)
+	}
+	return attrs, nil
 }
 
 // chunkSource adapts one array node to zarr.ChunkSource. It stays bound to
@@ -283,11 +291,6 @@ type chunkSource struct {
 	// prepMu serializes the writes that find their array's zarr.json
 	// changed, so that a repair is stored once (see prepareWrite).
 	prepMu sync.Mutex
-}
-
-type genNode struct {
-	n   *Node
-	gen uint64
 }
 
 // node returns the array's node as the session now sees it.
