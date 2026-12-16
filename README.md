@@ -13,6 +13,93 @@ manifest splitting, migrations from spec v1) stays with the official
 library; see
 [`examples/python-writer`](examples/python-writer).
 
+## Quick start
+
+```sh
+go get github.com/solomonsealed/icechunk-go
+```
+
+icechunk-go needs Go 1.26 or later. The snippets below leave out error
+handling. Runnable versions with it are examples in the package
+documentation ([`example_test.go`](example_test.go) and
+[`icezarr/example_test.go`](icezarr/example_test.go)), and `go test` runs
+them.
+
+Write an array and commit it:
+
+```go
+import (
+	icechunk "github.com/solomonsealed/icechunk-go"
+	"github.com/solomonsealed/icechunk-go/storage"
+	zarr "github.com/solomonsealed/zarr-go"
+)
+
+repo, err := icechunk.Create(ctx, storage.NewLocal("./weather"), nil)
+s, err := repo.WritableSession(ctx, "main")
+temp, err := s.CreateArray(ctx, "temperature", zarr.ArraySpec{
+	Shape: []uint64{365, 90, 180}, ChunkShape: []uint64{1, 90, 180}, // a chunk a day
+	DataType: "float32", FillValue: math.NaN(),
+	DimensionNames: []string{"time", "lat", "lon"},
+	Attributes: map[string]any{"units": "degC"},
+})                                                         // default codecs: bytes + zstd
+day, err := zarr.FromSlice([]uint64{1, 90, 180}, values)   // values []float32
+err = temp.Write(ctx, []uint64{0, 0, 0}, day)
+id, err := s.Commit(ctx, "add day 0", nil)
+```
+
+Read a region into Go values:
+
+```go
+repo, err := icechunk.Open(ctx, storage.NewLocal("./weather"), nil)
+s, err := repo.ReadonlySession(ctx, icechunk.AtBranch("main")) // or AtTag, AtSnapshot
+temp, err := s.OpenArray(ctx, "temperature")
+region, err := temp.Read(ctx, []uint64{0, 0, 0}, []uint64{1, 90, 180}) // start, count
+values, err := zarr.Convert[float32](region)                           // row-major
+```
+
+Or work on a session with zarr-go's own API (groups, `Append`, `Resize`,
+`SetAttributes`) through an [`icezarr`](icezarr) store:
+
+```go
+s, err := repo.WritableSession(ctx, "main")
+temp, err := zarr.OpenArray(ctx, icezarr.NewStore(s), "temperature", nil)
+err = temp.Append(ctx, day, 0)                       // grows time, writes the day
+err = temp.SetAttributes(ctx, map[string]any{"units": "degC", "updated": today})
+id, err := s.Commit(ctx, "add a day", nil)
+```
+
+Other Zarr libraries can use `Session.Store()` in the same way. It is the
+session as a Zarr v3 key/value store with upstream's keys (`Get`,
+`GetRange`, `Set`, `Delete`, `Size`, `ListDir`, `WalkKeys`), which
+`icezarr` adapts for zarr-go.
+
+[`examples/go-writer`](examples/go-writer) is a complete program that
+appends a day of data per run, to a local directory or an R2 bucket. It is
+the Go counterpart of [`examples/python-writer`](examples/python-writer),
+and either can append to a repository the other wrote.
+
+## Compatibility
+
+| | |
+|---|---|
+| Icechunk | The format and behaviour of icechunk 2.4.2 (`icechunk.CompatibleVersion`). Reads spec 1, 2 and 2.1 repositories and writes spec 2. |
+| Tested against | icechunk-python 2.4.2 with zarr-python 3.4.2, numcodecs 0.17.1, numpy 2.5.5 and zarr-template 0.2.0 ([`testdata/requirements.txt`](testdata/requirements.txt)) |
+| Zarr | v3, through [zarr-go](https://github.com/solomonsealed/zarr-go) at the version in [`go.mod`](go.mod) |
+| Go | 1.26 or later |
+| Platforms | Linux and macOS (tested in CI), Windows (built in CI), and `js/wasm` for Cloudflare Workers (tested under Node) |
+
+| Operation | Spec 1 | Spec 2 |
+|---|---|---|
+| Read snapshots, arrays, refs and history | Yes | Yes |
+| Read the repo info file and the ops log | n/a | Yes |
+| Commit, with or without rebase | No: upgrade with icechunk-python | Yes |
+| Create, reset and delete branches and tags | No | Yes |
+| Set manifest splitting rules and rewrite manifests | No | Yes |
+| Honour feature flags and repository status | n/a | Yes; set them with icechunk-python |
+| Amend commits, move nodes, garbage collection, expiration, other configuration | No | No: use icechunk-python |
+
+[Limitations](#limitations) has the details.
+
 ## Features
 
 - **Spec versions 1, 2 and 2.1**, including repositories migrated from v1 to
@@ -166,7 +253,10 @@ library; see
   `storage.ErrThrottled`. Storages used without a repository retry with
   upstream's defaults, or as `storage.WithRetries` sets on the context.
 
-## Library usage
+## More usage
+
+Opening a repository on S3, with a source for its virtual chunks and
+labels for the bucket owner's access logs:
 
 ```go
 import (
@@ -199,39 +289,19 @@ raw, err := session.Store().Get(ctx, "temperature/c/0/0/0")      // Zarr key/val
 for key, err := range session.Store().WalkKeys(ctx, "temperature/c/0/") { /* keys as found */ }
 ```
 
-Writing:
+Committing when another writer may have moved the branch, then tagging
+the commit:
 
 ```go
-repo, err := icechunk.Create(ctx, storage.NewLocal("./weather"), nil) // or Open an existing one
-s, err := repo.WritableSession(ctx, "main")
-arr, err := s.CreateArray(ctx, "/temperature", zarr.ArraySpec{
-	Shape: []uint64{365, 90, 180}, ChunkShape: []uint64{1, 90, 180},
-	DataType: "float32", FillValue: math.NaN(),
-	DimensionNames: []string{"time", "lat", "lon"},
-	Attributes: map[string]any{"units": "degC"},
-})                                                                   // default codecs: bytes + zstd
-day, err := zarr.FromSlice([]uint64{1, 90, 180}, values)             // values []float32
-err = arr.Write(ctx, []uint64{0, 0, 0}, day)
-id, err := s.Commit(ctx, "add day 0", &icechunk.CommitOptions{Rebase: true})
+id, err := s.Commit(ctx, "add day 0", &icechunk.CommitOptions{Rebase: true}) // re-apply on the new tip
 err = repo.CreateTag(ctx, "v1", id)
 ```
 
-Through zarr-go's own API, with the session as its store
-(`github.com/solomonsealed/icechunk-go/icezarr`):
-
-```go
-s, err := repo.WritableSession(ctx, "main")
-temp, err := zarr.OpenArray(ctx, icezarr.NewStore(s), "temperature", nil)
-err = temp.Append(ctx, day, 0)                                       // grows time, writes the day
-err = temp.SetAttributes(ctx, map[string]any{"units": "degC", "updated": today})
-id, err := s.Commit(ctx, "add a day", nil)
-```
-
-Arrays opened this way are bound to their path, as zarr-python's are;
-`Session.OpenArray`'s are bound to their node and fail once it is replaced.
-Two sessions appending along one axis at once pick the same offset, so the
-second commit conflicts, even with `Rebase`: open a new session and append
-again.
+Arrays opened through `icezarr` are bound to their path, as zarr-python's
+are; `Session.OpenArray`'s are bound to their node and fail once it is
+replaced. Two sessions appending along one axis at once pick the same
+offset, so the second commit conflicts, even with `Rebase`: open a new
+session and append again.
 
 Manifest splitting, so that no manifest holds more than 64 × 64 chunks of
 an array with dimensions named lat and lon:
