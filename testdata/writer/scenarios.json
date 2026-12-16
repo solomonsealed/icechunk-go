@@ -68,6 +68,12 @@
    {"op": "write", "session": "s1", "path": "/codecs/sharded", "start": [0, 0], "shape": [4, 4], "fill": true},
    {"op": "create_array", "session": "s1", "path": "/codecs/sharded_strings", "spec": {"shape": [9], "chunks": [2], "shards": [4], "data_type": "string", "fill_value": "-", "codecs": [{"name": "vlen-utf8", "configuration": {}}, {"name": "gzip", "configuration": {"level": 1}}]}},
    {"op": "write", "session": "s1", "path": "/codecs/sharded_strings", "start": [0], "shape": [7], "seed": 30},
+   {"op": "create_array", "session": "s1", "path": "/codecs/sharded_crc32c", "spec": {"shape": [8], "chunks": [4], "data_type": "uint8", "fill_value": 0, "codecs": [{"name": "sharding_indexed", "configuration": {"chunk_shape": [2], "codecs": [{"name": "bytes", "configuration": {}}], "index_codecs": [{"name": "bytes", "configuration": {"endian": "little"}}, {"name": "crc32c"}], "index_location": "end"}}, {"name": "crc32c"}]}},
+   {"op": "write", "session": "s1", "path": "/codecs/sharded_crc32c", "start": [0], "shape": [8], "seed": 36},
+   {"op": "write", "session": "s1", "path": "/codecs/sharded_crc32c", "start": [0], "shape": [2], "fill": true},
+   {"op": "write", "session": "s1", "path": "/codecs/sharded_crc32c", "start": [4], "shape": [4], "fill": true},
+   {"op": "create_array", "session": "s1", "path": "/codecs/sharded_emptied", "spec": {"shape": [8], "chunks": [4], "data_type": "float32", "fill_value": 0.0, "codecs": [{"name": "numcodecs.fixedscaleoffset", "configuration": {"offset": 0, "scale": 0.001, "dtype": "<f4", "astype": "<i1"}}, {"name": "sharding_indexed", "configuration": {"chunk_shape": [2], "codecs": [{"name": "bytes", "configuration": {}}], "index_codecs": [{"name": "bytes", "configuration": {"endian": "little"}}, {"name": "crc32c"}], "index_location": "end"}}, {"name": "crc32c"}]}},
+   {"op": "write", "session": "s1", "path": "/codecs/sharded_emptied", "start": [0], "shape": [8], "seed": 37},
    {"op": "create_array", "session": "s1", "path": "/virtual/v", "spec": {"shape": [4], "chunks": [1], "data_type": "int32", "fill_value": 0, "codecs": [{"name": "bytes", "configuration": {"endian": "little"}}]}},
    {"op": "commit", "session": "s1", "message": "create arrays", "metadata": {"author": "scenario", "count": 42, "ratio": 0.25, "flag": true, "nothing": null, "nested": {"list": [1, "two", 3.5, false], "empty": {}}}},
    {"op": "commit", "session": "s1", "message": "commit a committed session"},
@@ -302,7 +308,7 @@
   ]
  },
  "paths": {
-  "description": "Node names whose bytewise and component-wise sort orders differ, unicode names, names that look like chunk keys, deep nesting, and replacing a group (with children) by an array, so Go-encoded snapshots must stay searchable by upstream.",
+  "description": "Node names whose bytewise and component-wise sort orders differ, unicode names, names that look like chunk keys, deep nesting, and replacing a group (with children) by an array, so Go-encoded snapshots must stay searchable by upstream. Then a node whose parents were never written, which deleting or overwriting the empty path above it leaves, as upstream's store deletes only a node that is there, and which overwriting that path once it holds a group deletes.",
   "steps": [
    {"op": "open", "session": "s1", "branch": "main"},
    {"op": "create_group", "session": "s1", "path": "/", "attributes": {}},
@@ -341,11 +347,21 @@
    {"op": "delete_node", "session": "s2", "path": "/order/a"},
    {"op": "write", "session": "s2", "path": "/order/a-b", "start": [0], "shape": [1], "seed": 30},
    {"op": "create_array", "session": "s2", "path": "/order/a", "spec": {"shape": [1], "data_type": "int8", "fill_value": 5}},
-   {"op": "commit", "session": "s2", "message": "replace a group with an array"}
+   {"op": "commit", "session": "s2", "message": "replace a group with an array"},
+   {"op": "open", "session": "s3", "branch": "main"},
+   {"op": "set_metadata", "session": "s3", "path": "/orphans/a/child", "zarr_json": {"zarr_format": 3, "node_type": "group", "attributes": {"orphan": true}}},
+   {"op": "delete_node", "session": "s3", "path": "/orphans/a"},
+   {"op": "commit", "session": "s3", "message": "delete a path with no node"},
+   {"op": "open", "session": "s4", "branch": "main"},
+   {"op": "create_group", "session": "s4", "path": "/orphans/a", "attributes": {"over": "nothing"}, "overwrite": true},
+   {"op": "commit", "session": "s4", "message": "overwrite a path with no node"},
+   {"op": "open", "session": "s5", "branch": "main"},
+   {"op": "create_array", "session": "s5", "path": "/orphans/a", "spec": {"shape": [2], "data_type": "int8", "fill_value": 3}, "overwrite": true},
+   {"op": "commit", "session": "s5", "message": "overwrite a group with children"}
   ]
  },
  "repairs": {
-  "description": "zarr.json documents older zarr-python releases stored, which zarr-python 3.4.1 repairs on read: chunk sizes of 0 (stored repaired before the first chunk write), integral float rectilinear edges and true inner chunk sizes (kept); the chunk grids upstream refuses; and chunk key encodings upstream's store cannot address (v2, \".\", template), whose chunk writes fail.",
+  "description": "zarr.json documents older zarr-python releases stored, which zarr-python 3.4.2 repairs on read: chunk sizes of 0 (stored repaired before the first chunk write), integral float rectilinear edges and true inner chunk sizes (kept); the chunk grids upstream refuses; and chunk key encodings upstream's store cannot address (v2, \".\", and template in the \"format\" spelling of zarr-template 0.1 and the \"template\" one of 0.2), whose chunk writes fail; and a template configuration with both keys, which zarr-template 0.2 refuses to open.",
   "steps": [
    {"op": "open", "session": "s1", "branch": "main"},
    {"op": "create_group", "session": "s1", "path": "/", "attributes": {"title": "repairs"}},
@@ -388,7 +404,11 @@
    {"op": "set_metadata", "session": "s4", "path": "/keys/dot", "zarr_json": {"zarr_format": 3, "node_type": "array", "shape": [4, 4], "data_type": "int32", "chunk_grid": {"name": "regular", "configuration": {"chunk_shape": [2, 2]}}, "chunk_key_encoding": {"name": "default", "configuration": {"separator": "."}}, "fill_value": 0, "codecs": [{"name": "bytes", "configuration": {"endian": "little"}}], "attributes": {}, "storage_transformers": []}},
    {"op": "write", "session": "s4", "path": "/keys/dot", "start": [0, 0], "shape": [4, 4], "seed": 10},
    {"op": "set_metadata", "session": "s4", "path": "/keys/template", "zarr_json": {"zarr_format": 3, "node_type": "array", "shape": [4, 4], "data_type": "int32", "chunk_grid": {"name": "regular", "configuration": {"chunk_shape": [2, 2]}}, "chunk_key_encoding": {"name": "template", "configuration": {"format": "{0}/{1}.bin"}}, "fill_value": 0, "codecs": [{"name": "bytes", "configuration": {"endian": "little"}}], "attributes": {}, "storage_transformers": []}},
-   {"op": "write", "session": "s4", "path": "/keys/template", "start": [0, 0], "shape": [4, 4], "seed": 11}
+   {"op": "write", "session": "s4", "path": "/keys/template", "start": [0, 0], "shape": [4, 4], "seed": 11},
+   {"op": "set_metadata", "session": "s4", "path": "/keys/template_renamed", "zarr_json": {"zarr_format": 3, "node_type": "array", "shape": [4, 4], "data_type": "int32", "chunk_grid": {"name": "regular", "configuration": {"chunk_shape": [2, 2]}}, "chunk_key_encoding": {"name": "template", "configuration": {"template": "{0}/{1}.bin"}}, "fill_value": 0, "codecs": [{"name": "bytes", "configuration": {"endian": "little"}}], "attributes": {}, "storage_transformers": []}},
+   {"op": "set_metadata", "session": "s4", "path": "/keys/template_both", "zarr_json": {"zarr_format": 3, "node_type": "array", "shape": [4, 4], "data_type": "int32", "chunk_grid": {"name": "regular", "configuration": {"chunk_shape": [2, 2]}}, "chunk_key_encoding": {"name": "template", "configuration": {"template": "{0}/{1}.bin", "format": "{0}/{1}.bin"}}, "fill_value": 0, "codecs": [{"name": "bytes", "configuration": {"endian": "little"}}], "attributes": {}, "storage_transformers": []}},
+   {"op": "write", "session": "s4", "path": "/keys/template_renamed", "start": [0, 0], "shape": [4, 4], "seed": 12},
+   {"op": "write", "session": "s4", "path": "/keys/template_both", "start": [0, 0], "shape": [4, 4], "seed": 13}
   ]
  },
  "read_only": {

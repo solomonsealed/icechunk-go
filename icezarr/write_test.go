@@ -254,6 +254,53 @@ func TestOverwrite(t *testing.T) {
 	}
 }
 
+// Overwrite clears a path as zarr-python does on upstream's store, which
+// deletes only a node that is there: nodes below a path that has none
+// (written without their parents) survive a group created over it, and go
+// once the path holds a node. A creation inside an array is refused, and
+// the array keeps its chunks, even if the path is the array's chunk
+// prefix: there zarr-python would delete the chunks before refusing.
+func TestOverwriteKeepsOrphans(t *testing.T) {
+	ctx := context.Background()
+	_, w := newRepo(t)
+	store := icezarr.NewStore(w)
+	group := []byte(`{"zarr_format":3,"node_type":"group","attributes":{}}`)
+	if err := store.Set(ctx, "o/child/zarr.json", group); err != nil {
+		t.Fatal(err)
+	}
+	ow := &zarr.CreateOptions{Overwrite: true}
+	if _, err := zarr.CreateGroup(ctx, store, "o", zarr.GroupSpec{}, ow); err != nil {
+		t.Fatal(err)
+	}
+	if keys, err := store.List(ctx, "o/"); err != nil || !slices.Equal(keys, []string{"o/child/zarr.json", "o/zarr.json"}) {
+		t.Errorf("after a group over a path with no node: %q, %v", keys, err)
+	}
+	if _, err := zarr.CreateGroup(ctx, store, "o", zarr.GroupSpec{}, ow); err != nil {
+		t.Fatal(err)
+	}
+	if keys, err := store.List(ctx, "o/"); err != nil || !slices.Equal(keys, []string{"o/zarr.json"}) {
+		t.Errorf("after a group over the group: %q, %v", keys, err)
+	}
+
+	sp := spec
+	sp.Shape, sp.ChunkShape = []uint64{4}, []uint64{2}
+	a, err := zarr.CreateArray(ctx, store, "a", sp, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Write(ctx, []uint64{0}, int32s(t, []uint64{4}, 1, 2, 3, 4)); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{"a/inner", "a/c", "a/c/0"} {
+		if _, err := zarr.CreateGroup(ctx, store, p, zarr.GroupSpec{}, ow); err == nil {
+			t.Errorf("created a group at %s, inside an array", p)
+		}
+	}
+	if got := values(t, a); !slices.Equal(got, []int32{1, 2, 3, 4}) {
+		t.Errorf("the array reads %v after the refused creations", got)
+	}
+}
+
 // A read-only session's store refuses writes.
 func TestReadOnlySession(t *testing.T) {
 	ctx := context.Background()

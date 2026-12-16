@@ -34,6 +34,9 @@ different flags.
 
 so the Go test can interleave Python and Go writers on one repository.
 
+"create_group" and "create_array" steps with "overwrite" clear the path
+first, as zarr-python does by calling the store's delete_dir.
+
 Step outcomes are "ok" or "error:<category>" with categories conflict,
 session, flag:<name> (refused by that feature flag), exists, not_found,
 invalid, read_only and other. Data written by
@@ -364,7 +367,8 @@ class Runner:
                 allow_empty=step.get("allow_empty", False),
             )
         elif op == "create_group":
-            zarr.create_group(store=store, path=path.strip("/") or None, attributes=step.get("attributes") or {})
+            zarr.create_group(store=store, path=path.strip("/") or None, attributes=step.get("attributes") or {},
+                              overwrite=step.get("overwrite", False))
         elif op == "create_array":
             spec = step["spec"]
             kw = {}
@@ -378,7 +382,7 @@ class Runner:
                 shards=tuple(spec["shards"]) if "shards" in spec else None,
                 dtype=str if spec["data_type"] == "string" else spec["data_type"],
                 fill_value=fill_value(spec), dimension_names=tuple(dims) if dims else None,
-                attributes=spec.get("attributes") or {}, **kw,
+                attributes=spec.get("attributes") or {}, overwrite=step.get("overwrite", False), **kw,
             )
         elif op == "set_metadata":
             doc = json.dumps(step["zarr_json"]).encode()

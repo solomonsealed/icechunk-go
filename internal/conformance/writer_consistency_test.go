@@ -98,6 +98,7 @@ type step struct {
 	Metadata     map[string]any  `json:"metadata"`
 	Rebase       bool            `json:"rebase"`
 	AllowEmpty   bool            `json:"allow_empty"`
+	Overwrite    bool            `json:"overwrite"`
 	Attributes   map[string]any  `json:"attributes"`
 	Spec         *arraySpecJSON  `json:"spec"`
 	ZarrJSON     json.RawMessage `json:"zarr_json"`
@@ -317,14 +318,23 @@ func (r *goRunner) do(ctx context.Context, st step) error {
 	case "commit":
 		_, err := s.Commit(ctx, st.Message, &icechunk.CommitOptions{Metadata: st.Metadata, Rebase: st.Rebase, AllowEmpty: st.AllowEmpty})
 		return err
-	case "create_group":
-		return s.CreateGroup(ctx, path, st.Attributes)
-	case "create_array":
-		spec, err := goArraySpec(st.Spec)
-		if err != nil {
-			return err
+	case "create_group", "create_array":
+		var spec zarr.ArraySpec
+		if st.Op == "create_array" {
+			var err error
+			if spec, err = goArraySpec(st.Spec); err != nil {
+				return err
+			}
 		}
-		_, err = s.CreateArray(ctx, path, spec)
+		if st.Overwrite { // as zarr-python clears the path on upstream's store
+			if err := s.Store().DeleteDir(ctx, path); err != nil {
+				return err
+			}
+		}
+		if st.Op == "create_group" {
+			return s.CreateGroup(ctx, path, st.Attributes)
+		}
+		_, err := s.CreateArray(ctx, path, spec)
 		return err
 	case "set_metadata":
 		return s.SetMetadata(ctx, path, st.ZarrJSON)
@@ -437,14 +447,14 @@ func (r zarrRunner) do(ctx context.Context, st step) error {
 	}
 	switch st.Op {
 	case "create_group":
-		_, err := zarr.CreateGroup(ctx, store, path, zarr.GroupSpec{Attributes: st.Attributes}, nil)
+		_, err := zarr.CreateGroup(ctx, store, path, zarr.GroupSpec{Attributes: st.Attributes}, &zarr.CreateOptions{Overwrite: st.Overwrite})
 		return err
 	case "create_array":
 		spec, err := goArraySpec(st.Spec)
 		if err != nil {
 			return err
 		}
-		_, err = zarr.CreateArray(ctx, store, path, spec, nil)
+		_, err = zarr.CreateArray(ctx, store, path, spec, &zarr.CreateOptions{Overwrite: st.Overwrite})
 		return err
 	case "set_metadata":
 		return store.Set(ctx, key("zarr.json"), st.ZarrJSON)
@@ -499,17 +509,8 @@ func (r zarrRunner) do(ctx context.Context, st step) error {
 	case "set_chunk":
 		return store.Set(ctx, chunkKey(), rawBytes(st.Seed, st.Size))
 	}
-	// delete_node: zarr-python's Store.delete_dir, every key below the path.
-	keys, err := store.List(ctx, key(""))
-	if err != nil {
-		return err
-	}
-	for _, k := range keys {
-		if err := store.Delete(ctx, k); err != nil {
-			return err
-		}
-	}
-	return nil
+	// delete_node: the store's delete_dir.
+	return store.DeleteDir(ctx, path)
 }
 
 // splitRules converts split_sizes, as upstream serializes them, to split
@@ -662,6 +663,9 @@ func (h *httpRunner) apply(ctx context.Context, st step) (string, error) {
 		delete(h.pending, st.Session)
 		return "ok", nil
 	case "create_array":
+		if st.Overwrite {
+			return "error:unsupported", errors.New("the HTTP endpoints do not overwrite")
+		}
 		j := st.Spec
 		h.pending[st.Session] = &httpRequest{"POST", "/arrays/" + escapePath(path), map[string]any{
 			"shape": j.Shape, "chunk_shape": j.Chunks, "shard_shape": j.Shards, "data_type": j.DataType,

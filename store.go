@@ -1,10 +1,12 @@
 package icechunk
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"iter"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -393,4 +395,60 @@ func (st *Store) Delete(ctx context.Context, key string) error {
 		return st.s.DeleteNode(ctx, k.path)
 	}
 	return st.s.DeleteChunk(ctx, k.path, k.coords)
+}
+
+// DeleteDir deletes what upstream's store deletes for delete_dir, which
+// zarr-python calls to clear a path before creating a node there with
+// overwrite. If prefix (with or without slashes around it, "" for the
+// root) names a group or array, that is the node with everything below
+// it. If it lies inside the chunk keys of an array ("a/c", "a/c/0"), it
+// is the array's chunks whose keys begin with prefix, segment by segment
+// ("a/c/1" holds "a/c/1/0", not "a/c/10/0"). Any other prefix deletes
+// nothing, even where nodes lie below it. The session must be writable.
+func (st *Store) DeleteDir(ctx context.Context, prefix string) error {
+	s := st.s
+	if _, err := s.writable(); err != nil {
+		return err
+	}
+	prefix = strings.Trim(prefix, "/")
+	path, err := normalizePath(prefix)
+	if err != nil {
+		// Upstream refuses ".." segments, and takes empty and "." ones,
+		// which no node path or chunk key has: nothing to delete.
+		if slices.Contains(strings.Split(prefix, "/"), "..") {
+			return fmt.Errorf("%w: invalid key prefix %q", ErrInvalidKey, prefix)
+		}
+		return nil
+	}
+	if _, err := s.node(path); err == nil {
+		return s.DeleteNode(ctx, path)
+	} else if !errors.Is(err, ErrNodeNotFound) {
+		return err
+	}
+	// As upstream: the closest ancestor there is decides.
+	var n *Node
+	for p := path; p != "/" && n == nil; {
+		p = cmp.Or(p[:strings.LastIndexByte(p, '/')], "/")
+		if n, err = s.node(p); err != nil && !errors.Is(err, ErrNodeNotFound) {
+			return err
+		}
+	}
+	if n == nil || n.Type != ArrayNode {
+		return nil
+	}
+	var coords [][]uint32
+	for e, err := range s.ChunkRefs(ctx, n.Path) {
+		if err != nil {
+			return err
+		}
+		if k := chunkKey(n.Path, e.Coords); k == prefix || strings.HasPrefix(k, prefix+"/") {
+			coords = append(coords, e.Coords)
+		}
+	}
+	for _, c := range coords {
+		if err := s.setChunkRef(n.Path, c, nil, sameNode(n)); err != nil {
+			return err
+		}
+	}
+	return nil
 }

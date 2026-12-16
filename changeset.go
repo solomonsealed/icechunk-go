@@ -135,7 +135,7 @@ func parseNodeMetadata(doc []byte) (NodeType, *arrayEdit, error) {
 // numChunks counts the chunks along each axis of a chunk grid as upstream
 // does (ArrayMetadata::num_chunks), accepting and refusing the same
 // documents. Regular chunk sizes must be integers >= 0; a size of 0 gives
-// no chunks (zarr-python 3.4.1 reads it as 1 and stores that before writing
+// no chunks (zarr-python 3.4.2 reads it as 1 and stores that before writing
 // chunks; see chunkSource.prepareWrite). Rectilinear axes must be lists of
 // edge lengths, each any number (zarr-python 3.2 wrote integral floats) or
 // a run [length, count] whose count is an integer >= 0.
@@ -434,7 +434,9 @@ func (s *Session) ensureParents(ctx context.Context, path string) error {
 }
 
 // DeleteNode deletes the array or group at path; deleting a group deletes
-// everything below it. Deleting a missing node is not an error.
+// everything below it. Deleting a missing node is not an error, and
+// deletes nothing, as upstream's session has it: not even nodes below the
+// path, which writing a zarr.json without its parents leaves.
 func (s *Session) DeleteNode(ctx context.Context, path string) error {
 	if _, err := s.writable(); err != nil {
 		return err
@@ -451,6 +453,11 @@ func (s *Session) DeleteNode(ctx context.Context, path string) error {
 	defer s.mu.Unlock()
 	if s.cs == nil {
 		return ErrReadOnlySession // committed meanwhile
+	}
+	if _, err := s.nodeLocked(path); errors.Is(err, ErrNodeNotFound) {
+		return nil
+	} else if err != nil {
+		return err
 	}
 	s.gen++
 	for _, n := range all {
