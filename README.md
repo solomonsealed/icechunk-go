@@ -13,6 +13,8 @@ manifest splitting, migrations from spec v1) stays with the official
 library; see
 [`examples/python-writer`](examples/python-writer).
 
+See [CONTRIBUTING.md](CONTRIBUTING.md) for local checks and pull requests.
+
 ## Quick start
 
 ```sh
