@@ -3,7 +3,9 @@ package icezarr_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"math"
 	"os"
 	"slices"
 	"strings"
@@ -217,11 +219,16 @@ func TestStoreLikeMemoryStore(t *testing.T) {
 				size := int64(len(mustGet(t, mem, k)))
 				for _, r := range []zarr.ByteRange{
 					{}, {Offset: 0, Length: 1}, {Offset: 1}, {Offset: size}, {Offset: size + 1},
-					{Offset: 1, Length: size - 1}, {Offset: 1, Length: size}, {Offset: -1}, {Offset: -size}, {Offset: -size - 1},
+					{Offset: 1, Length: max(size-1, 0)}, {Offset: 1, Length: size}, {Offset: size, Length: 1},
+					{Offset: 1, Length: math.MaxInt64}, {Offset: -1}, {Offset: -size}, {Offset: -size - 1}, {Offset: math.MinInt64},
 				} {
 					wd, wok, werr := mem.Get(ctx, k, r)
 					gd, gok, gerr := store.Get(ctx, k, r)
-					if (werr != nil) != (gerr != nil) || (werr == nil && (wok != gok || !slices.Equal(wd, gd))) {
+					wantRange, wTyped := errors.AsType[*zarr.RangeError](werr)
+					gotRange, gTyped := errors.AsType[*zarr.RangeError](gerr)
+					if wok != gok || !slices.Equal(wd, gd) || (werr == nil) != (gerr == nil) ||
+						errors.Is(werr, zarr.ErrOutOfRange) != errors.Is(gerr, zarr.ErrOutOfRange) ||
+						wTyped != gTyped || wTyped && *wantRange != *gotRange {
 						t.Errorf("Get(%q, %v) = %d bytes, %v, %v; MemoryStore: %d bytes, %v, %v", k, r, len(gd), gok, gerr, len(wd), wok, werr)
 					}
 				}
@@ -253,6 +260,41 @@ func TestStoreLikeMemoryStore(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestStoreGetPreservesReadErrors(t *testing.T) {
+	ctx := t.Context()
+	session := openFixture(t, "upstream/test-repo-v2")
+	store := icezarr.NewStore(session)
+
+	// This fixture references virtual objects outside its local repository.
+	keys, err := store.List(ctx, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, key := range keys {
+		_, ok, err := store.Get(ctx, key, zarr.ByteRange{})
+		if errors.Is(err, icechunk.ErrNoVirtualContainer) {
+			if ok || errors.Is(err, zarr.ErrOutOfRange) {
+				t.Fatalf("Get(%q) returned %v, %v for a backing storage failure", key, ok, err)
+			}
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatal("fixture has no unavailable virtual chunk")
+	}
+
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	for _, key := range []string{"zarr.json", "missing/zarr.json"} {
+		_, ok, err := store.Get(canceled, key, zarr.ByteRange{Offset: math.MaxInt64})
+		if ok || !errors.Is(err, context.Canceled) || errors.Is(err, zarr.ErrOutOfRange) {
+			t.Errorf("canceled Get(%q) returned %v, %v", key, ok, err)
+		}
 	}
 }
 

@@ -90,11 +90,9 @@ func (st *Store) GetRange(ctx context.Context, key string, offset, length int64)
 	}
 	if k.metadata {
 		md := node.ZarrMetadata
-		if length < 0 {
-			length = int64(len(md)) - offset
-		}
-		if offset < 0 || length < 0 || offset+length > int64(len(md)) {
-			return nil, fmt.Errorf("icechunk: byte range outside %s", key)
+		length, err := rangeLength(offset, length, int64(len(md)))
+		if err != nil {
+			return nil, err
 		}
 		return append([]byte(nil), md[offset:offset+length]...), nil
 	}
