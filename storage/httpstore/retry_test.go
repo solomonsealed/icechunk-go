@@ -74,7 +74,7 @@ func TestS3RetriesThrottledRequests(t *testing.T) {
 	defer srv.Close()
 	st := httpstore.NewS3(storage.S3Config{Bucket: "bucket", Endpoint: srv.URL, AccessKeyID: "AK", SecretAccessKey: "SK"}, nil)
 
-	// R2's answer to more than one write a second to a key.
+	// R2's answer to concurrent writes to one key.
 	s.throttle("PUT", 2, http.StatusTooManyRequests, "TooManyRequests", false)
 	v, err := st.Put(ctx, "repo", []byte("one"), nil)
 	if err != nil || s.seen() != 3 {
@@ -151,7 +151,7 @@ func TestS3RetriedWriteThatLanded(t *testing.T) {
 	}
 }
 
-// A commit gets past R2's limit of one write a second to the repo info file:
+// A commit gets past R2 refusing concurrent writes to the repo info file:
 // its 429s are retried. A retried write that had landed is recognised, not
 // applied twice. With retries off, the commit fails with ErrThrottled and
 // the branch stays where it was.

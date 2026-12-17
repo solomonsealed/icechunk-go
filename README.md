@@ -247,7 +247,7 @@ and either can append to a repository the other wrote.
   the store supports them (S3 `CopyObject`, conditional on the version
   read), keeping the original's metadata.
 - Requests the store throttles are retried, as upstream's S3 client does:
-  HTTP 408, 429 (R2's answer to more than one write a second to a key),
+  HTTP 408, 429 (R2's answer to concurrent writes to one key),
   499 and 5xx, `CopyObject` errors with a throttling code in a 200
   response, and the R2 binding's errors 10001, 10043 and 10058. Retries
   follow the repository's `storage.retries`, persisted and overridden by
