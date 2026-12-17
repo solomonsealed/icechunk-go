@@ -140,3 +140,54 @@ func ExampleOpenArray() {
 	// [1 2 2] [11 12 21 22]
 	// [NaN]
 }
+
+// Writing a region from a Go slice and reading regions back into Go
+// slices, with zarr-go's WriteFrom, ReadSlice and ReadInto: no NDArray in
+// between.
+func ExampleOpenArray_typedSlices() {
+	ctx := context.Background()
+	repo, err := icechunk.Create(ctx, storage.NewMemory(nil), nil)
+	if err != nil {
+		log.Fatal(err)
+	}
+	w, err := repo.WritableSession(ctx, "main")
+	if err != nil {
+		log.Fatal(err)
+	}
+	elev, err := icezarr.CreateArray(ctx, w, "elevation", zarr.ArraySpec{
+		Shape: []uint64{4, 4}, ChunkShape: []uint64{2, 2}, DataType: "int16",
+	}, nil)
+	if err != nil {
+		log.Fatal(err)
+	}
+	// Rows 1 and 2, in row-major order, across all four chunks.
+	rows := []int16{10, 11, 12, 13, 20, 21, 22, 23}
+	if err := zarr.WriteFrom(ctx, elev, []uint64{1, 0}, []uint64{2, 4}, rows); err != nil {
+		log.Fatal(err)
+	}
+	if _, err := w.Commit(ctx, "elevation", nil); err != nil {
+		log.Fatal(err)
+	}
+
+	s, err := repo.ReadonlySession(ctx, icechunk.AtBranch("main"))
+	if err != nil {
+		log.Fatal(err)
+	}
+	elev, err = icezarr.OpenArray(ctx, s, "elevation", nil)
+	if err != nil {
+		log.Fatal(err)
+	}
+	all, err := zarr.ReadSlice[int16](ctx, elev, []uint64{0, 0}, []uint64{4, 4}) // start, count
+	if err != nil {
+		log.Fatal(err)
+	}
+	fmt.Println(all)
+	col := make([]int16, 4) // a buffer to read into, again and again
+	if err := zarr.ReadInto(ctx, elev, []uint64{0, 2}, []uint64{4, 1}, col); err != nil {
+		log.Fatal(err)
+	}
+	fmt.Println(col)
+	// Output:
+	// [0 0 0 0 10 11 12 13 20 21 22 23 0 0 0 0]
+	// [0 12 22 0]
+}

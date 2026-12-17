@@ -355,6 +355,66 @@ func TestKeysIcechunkCannotHold(t *testing.T) {
 	}
 }
 
+// zarr-go's typed-slice functions write and read arrays of a session,
+// from OpenArray and from the store, uncommitted and committed.
+func TestTypedSlices(t *testing.T) {
+	ctx := context.Background()
+	repo, w := newRepo(t)
+	a, err := icezarr.CreateArray(ctx, w, "a", zarr.ArraySpec{
+		Shape: []uint64{5, 3}, ChunkShape: []uint64{2, 2}, DataType: "float64", FillValue: -1.0,
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Rows 1 to 3, the last two columns: parts of four chunks.
+	if err := zarr.WriteFrom(ctx, a, []uint64{1, 1}, []uint64{3, 2}, []float64{1, 2, 3, 4, 5, 6}); err != nil {
+		t.Fatal(err)
+	}
+	want := []float64{
+		-1, -1, -1,
+		-1, 1, 2,
+		-1, 3, 4,
+		-1, 5, 6,
+		-1, -1, -1,
+	}
+	read := func(what string, a *zarr.Array) {
+		t.Helper()
+		got, err := zarr.ReadSlice[float64](ctx, a, []uint64{0, 0}, []uint64{5, 3})
+		if err != nil || !slices.Equal(got, want) {
+			t.Errorf("%s: ReadSlice %v, %v", what, got, err)
+		}
+		col := make([]float64, 5) // the last column
+		if err := zarr.ReadInto(ctx, a, []uint64{0, 2}, []uint64{5, 1}, col); err != nil ||
+			!slices.Equal(col, []float64{want[2], want[5], want[8], want[11], want[14]}) {
+			t.Errorf("%s: ReadInto %v, %v", what, col, err)
+		}
+	}
+	read("uncommitted", a)
+	b, err := zarr.OpenArray(ctx, icezarr.NewStore(w), "a", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	read("uncommitted, through the store", b)
+	// The store's arrays write as well.
+	if err := zarr.WriteFrom(ctx, b, []uint64{4, 0}, []uint64{1, 3}, []float64{7, 8, 9}); err != nil {
+		t.Fatal(err)
+	}
+	copy(want[12:], []float64{7, 8, 9})
+	commit(t, w)
+
+	r := readonly(t, repo)
+	if a, err = icezarr.OpenArray(ctx, r, "a", nil); err != nil {
+		t.Fatal(err)
+	}
+	read("committed", a)
+	if _, err := zarr.ReadSlice[float32](ctx, a, []uint64{0, 0}, []uint64{1, 1}); err == nil {
+		t.Error("ReadSlice of float32 from a float64 array: no error")
+	}
+	if err := zarr.WriteFrom(ctx, a, []uint64{0, 0}, []uint64{1, 1}, []float64{0}); !errors.Is(err, icechunk.ErrReadOnlySession) {
+		t.Errorf("WriteFrom in a read-only session: %v", err)
+	}
+}
+
 // zarr-go refuses new array specs that zarr-python refuses: a chunk size
 // of 0 and an empty list of chunk edges create nothing. A dimension of
 // length 0 takes any chunk edges, and Icechunk counts its chunks before
