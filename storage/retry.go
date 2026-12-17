@@ -10,7 +10,7 @@ import (
 
 // ErrThrottled is returned (possibly wrapped) when the store turned a request
 // away for now: it asked for a lower request rate (HTTP 429, which R2 answers
-// to more than one write a second to a key, or S3's SlowDown) or failed in a
+// to concurrent writes to one key, or S3's SlowDown) or failed in a
 // way worth trying again (another 5xx status). It is upstream's Throttled
 // storage error. Storages retry such requests themselves (see Retry), so
 // callers see it only once the retries have run out.

@@ -263,14 +263,14 @@ func SliceRange(body []byte, opts *storage.GetOptions) ([]byte, error) {
 
 // Throttled reports whether a response status asks for the request to be
 // tried again later, as upstream's S3 client retries: 408, 429 (R2's answer
-// to more than one write a second to a key), 499, and any 5xx (S3's SlowDown
-// is a 503).
+// to concurrent writes to one key), 499, and any 5xx (S3's SlowDown is a
+// 503).
 func Throttled(status int) bool {
 	return status == 408 || status == 429 || status == 499 || status >= 500
 }
 
 // throttledCodes are the S3 error codes that mean "try again" to upstream,
-// and R2's for its per-key write limit.
+// and R2's for concurrent writes to one key.
 var throttledCodes = []string{"InternalError", "ServiceUnavailable", "SlowDown", "RequestLimitExceeded", "Throttling", "ThrottlingException", "TooManyRequests"}
 
 // ThrottledResponse reports whether the response to r asks for r to be tried

@@ -4,8 +4,8 @@ import "strings"
 
 // r2RetryCodes are the R2 error codes that ask for a request to be tried
 // again later: an internal error (10001, HTTP 500), an unavailable service
-// (10043, 503), and too many requests (10058, 429), which R2 answers to more
-// than one write a second to a key.
+// (10043, 503), and too many requests (10058, 429), which R2 answers to
+// concurrent writes to one key.
 var r2RetryCodes = []string{"(10001)", "(10043)", "(10058)"}
 
 // r2Throttled reports whether the message of an error an R2 binding threw
