@@ -5,7 +5,9 @@
 //	icechunk-go ls     [-ref main] <repo>
 //	icechunk-go cat    [-ref main] <repo> <zarr-key>
 //	icechunk-go read   [-ref main] [-slice 0:10,5] [-json] <repo> <array-path>
-//	icechunk-go chunks [-ref main] [-n 100] <repo> <array-path>
+//	icechunk-go chunks [-ref main] [-n 100] [-json] <repo> <array-path>
+//	icechunk-go stats  [-ref main] [-json] <repo> [<path>]
+//	icechunk-go stats  -all [-json] <repo>
 //	icechunk-go serve  [-addr :8080] [-write-token T] <repo>
 //	icechunk-go create <repo>
 //	icechunk-go branch <repo> <name> [<snapshot-or-ref>]   (-delete to delete)
@@ -64,6 +66,8 @@ commands:
   cat      raw value of a Zarr key (e.g. group/array/zarr.json, array/c/0/0)
   read     decoded values of an array (optionally a -slice)
   chunks   chunk references of an array
+  stats    manifests and chunk refs of the arrays of a snapshot, or with
+           -all the chunk storage of every snapshot a branch or tag reaches
   serve    HTTP API + read-only Zarr store (same as the Cloudflare Worker)
   create   create an empty repository (spec v2)
   branch   create (or -delete) a branch at a snapshot, branch or tag
@@ -83,7 +87,8 @@ func main() {
 	ref := fs.String("ref", "main", "branch, tag or snapshot id")
 	n := fs.Int("n", 0, "maximum number of entries (log, chunks)")
 	sel := fs.String("slice", "", "selection such as 0:10,5,: (read)")
-	asJSON := fs.Bool("json", false, "print JSON (read)")
+	asJSON := fs.Bool("json", false, "print JSON (read, stats; chunks: one object a line)")
+	all := fs.Bool("all", false, "count every snapshot a branch or tag reaches, each chunk once (stats)")
 	addr := fs.String("addr", "localhost:8080", "listen address (serve)")
 	writeToken := fs.String("write-token", "", "enable write endpoints with this bearer token (serve)")
 	del := fs.Bool("delete", false, "delete instead of create (branch, tag)")
@@ -142,8 +147,16 @@ func main() {
 	case "chunks":
 		need(args, 2)
 		i := 0
+		enc := json.NewEncoder(os.Stdout)
 		for e, err := range session(ctx, repo, *ref).ChunkRefs(ctx, args[1]) {
 			check(err)
+			if *asJSON {
+				check(enc.Encode(chunkEntryJSON(e)))
+				if i++; *n > 0 && i >= *n {
+					break
+				}
+				continue
+			}
 			switch e.Ref.Kind {
 			case icechunk.InlineChunk:
 				fmt.Printf("%v  inline   %d bytes\n", e.Coords, e.Ref.Size())
@@ -156,6 +169,23 @@ func main() {
 				break
 			}
 		}
+	case "stats":
+		if *all {
+			if len(args) > 1 {
+				check(errors.New("stats -all counts the whole repository: give no path"))
+			}
+			st, err := repo.ChunkStorageStats(ctx)
+			check(err)
+			check(printStorageStats(os.Stdout, st, *asJSON))
+			return
+		}
+		path := "/"
+		if len(args) > 1 {
+			path = args[1]
+		}
+		st, err := statsOf(ctx, session(ctx, repo, *ref), path)
+		check(err)
+		check(printStats(os.Stdout, st, *asJSON))
 	case "branch", "tag":
 		need(args, 2)
 		name := args[1]
