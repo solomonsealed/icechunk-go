@@ -127,7 +127,10 @@ and either can append to a repository the other wrote.
   Zarr key/value view (`Store`) using upstream's key layout. Besides
   upstream's listings, `Store.WalkKeys` yields keys by string prefix as it
   finds them, reading only the manifests that can hold matching chunks, so
-  a caller can stop early with bounded memory. `icezarr.NewStore` makes a
+  a caller can stop early with bounded memory. `Session.FS`, also a Go
+  addition, makes a read-only session's snapshot an `io/fs` file system of
+  those keys, for `fs.WalkDir`, `http.FileServerFS` or zarr-go's
+  `FSStore`; its files read chunks by range. `icezarr.NewStore` makes a
   session a zarr-go store, as icechunk-python's `session.store` is a
   zarr-python store, so zarr-go's own `OpenArray`, `CreateArray`, groups,
   `Append`, `Resize` and `SetAttributes` work on a repository. Creating a
@@ -302,6 +305,7 @@ for si, err := range repo.Ancestry(ctx, icechunk.AtBranch("main")) { /* commits 
 d, err := repo.Diff(ctx, icechunk.AtTag("v1"), icechunk.AtBranch("main"))  // d.UpdatedChunks["/temperature"]
 raw, err := session.Store().Get(ctx, "temperature/c/0/0/0")      // Zarr key/value view
 for key, err := range session.Store().WalkKeys(ctx, "temperature/c/0/") { /* keys as found */ }
+fsys, err := session.FS(ctx)                                       // io/fs view, e.g. http.FileServerFS(fsys)
 ```
 
 Committing when another writer may have moved the branch, then tagging
@@ -390,7 +394,19 @@ icechunk-go serve -addr :8080 ./repo        # same API as the Worker (-write-tok
 icechunk-go create ./new-repo
 icechunk-go branch ./repo dev main          # -delete to delete
 icechunk-go tag    ./repo v1 main
+icechunk-go stats  ./repo [group]           # manifests and chunk refs per array (-json for scripts)
+icechunk-go stats  -all ./repo              # chunk storage of every snapshot a branch or tag reaches
+icechunk-go chunks -json ./repo temperature # one chunk ref a line
 ```
+
+`stats` reads manifests only, one at a time, never chunks. Per array it
+gives the manifests and their bytes, and the chunk refs and their bytes
+by kind (inline, native, virtual), then the totals and the virtual chunks
+grouped by the directory of their objects; `-json` uses the field names
+of upstream's `inspect_manifest` and `chunk_storage_stats`. `stats -all` is
+upstream's `Repository.chunk_storage_stats` (`Repository.ChunkStorageStats`
+in Go): native chunks counted once however many snapshots share them,
+virtual ones once per byte range, inline ones once per manifest.
 
 ## Limitations
 
@@ -582,6 +598,7 @@ go test ./...
 python3.13 -m venv .venv && .venv/bin/pip install -r testdata/requirements.txt
 python testdata/generate.py                    # regenerate fixtures (icechunk, zarr, numpy)
 python testdata/oracle/oracle.py               # re-record icechunk-python's answers for TestPython*
+python testdata/oracle/storage_stats.py        # and its chunk_storage_stats, for TestPythonChunkStorageStats
 ICECHUNK_PYTHON=.venv/bin/python go test -run Python ./internal/conformance   # compare with a live icechunk-python
 python testdata/writer/scenario.py record      # re-record icechunk-python's writer scenario runs
 ICECHUNK_PYTHON=.venv/bin/python go test -run WriterScenarios ./internal/conformance   # interleave with a live icechunk-python

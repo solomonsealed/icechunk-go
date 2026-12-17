@@ -1,0 +1,113 @@
+{
+ "_meta": {
+  "icechunk": "2.4.2"
+ },
+ "codecs-v1": {
+  "path": "testdata/generated/codecs-v1",
+  "stats": {
+   "inlined_bytes": 37401,
+   "native_bytes": 346973,
+   "virtual_bytes": 0
+  }
+ },
+ "codecs-v2": {
+  "path": "testdata/generated/codecs-v2",
+  "stats": {
+   "inlined_bytes": 37521,
+   "native_bytes": 346973,
+   "virtual_bytes": 0
+  }
+ },
+ "expire-repo-v1-by-2.0.5": {
+  "path": "testdata/upstream/expire-repo-v1-by-2.0.5",
+  "stats": {
+   "inlined_bytes": 0,
+   "native_bytes": 341,
+   "virtual_bytes": 0
+  }
+ },
+ "expire-repo-v2-by-working-copy": {
+  "path": "testdata/upstream/expire-repo-v2-by-working-copy",
+  "stats": {
+   "inlined_bytes": 0,
+   "native_bytes": 341,
+   "virtual_bytes": 0
+  }
+ },
+ "features-v1": {
+  "path": "testdata/generated/features-v1",
+  "stats": "error:RefNotFoundError"
+ },
+ "features-v2": {
+  "path": "testdata/generated/features-v2",
+  "stats": {
+   "inlined_bytes": 3167,
+   "native_bytes": 3237,
+   "virtual_bytes": 0
+  }
+ },
+ "split-repo-v1": {
+  "path": "testdata/upstream/split-repo-v1",
+  "stats": {
+   "inlined_bytes": 150,
+   "native_bytes": 1014,
+   "virtual_bytes": 0
+  }
+ },
+ "split-repo-v2": {
+  "path": "testdata/upstream/split-repo-v2",
+  "stats": {
+   "inlined_bytes": 150,
+   "native_bytes": 1014,
+   "virtual_bytes": 0
+  }
+ },
+ "split-repo-v2-migrated": {
+  "path": "testdata/upstream/split-repo-v2-migrated",
+  "stats": {
+   "inlined_bytes": 150,
+   "native_bytes": 1014,
+   "virtual_bytes": 0
+  }
+ },
+ "test-repo-v1": {
+  "path": "testdata/upstream/test-repo-v1",
+  "stats": {
+   "inlined_bytes": 90,
+   "native_bytes": 76,
+   "virtual_bytes": 19
+  }
+ },
+ "test-repo-v2": {
+  "path": "testdata/upstream/test-repo-v2",
+  "stats": {
+   "inlined_bytes": 90,
+   "native_bytes": 76,
+   "virtual_bytes": 19
+  }
+ },
+ "test-repo-v2-migrated": {
+  "path": "testdata/upstream/test-repo-v2-migrated",
+  "stats": {
+   "inlined_bytes": 90,
+   "native_bytes": 76,
+   "virtual_bytes": 19
+  }
+ },
+ "virtual-v1": {
+  "path": "testdata/generated/virtual-v1",
+  "stats": {
+   "inlined_bytes": 0,
+   "native_bytes": 0,
+   "virtual_bytes": 8008
+  }
+ },
+ "virtual-v2": {
+  "path": "testdata/generated/virtual-v2",
+  "stats": {
+   "inlined_bytes": 0,
+   "native_bytes": 0,
+   "virtual_bytes": 8008
+  }
+ }
+}
