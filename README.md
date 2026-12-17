@@ -91,7 +91,7 @@ and either can append to a repository the other wrote.
 | Tested against | icechunk-python 2.4.2 with zarr-python 3.4.2, numcodecs 0.17.1, numpy 2.5.5 and zarr-template 0.2.0 ([`testdata/requirements.txt`](testdata/requirements.txt)) |
 | Zarr | v3, through [zarr-go](https://github.com/solomonsealed/zarr-go) at the version in [`go.mod`](go.mod) |
 | Go | 1.26 or later |
-| Platforms | Linux and macOS (tested in CI), Windows (built in CI), and `js/wasm` for Cloudflare Workers (tested under Node) |
+| Platforms | Linux and macOS (tested in CI), Windows (built in CI), and `js/wasm` for Cloudflare Workers (tested under Node and in workerd) |
 
 | Operation | Spec 1 | Spec 2 |
 |---|---|---|
@@ -537,8 +537,9 @@ open an issue, which is worth doing for anything long-lived.
   service (native or the Worker) with icechunk-python reading the repository
   directly.
 - Storage backends: `storage/storagetest` checks memory, local files, the
-  S3 store (against a fake S3) and GCS (against fake-gcs-server, in
-  Docker), each directly and behind `WithPrefix`,
+  S3 store (against a fake S3), GCS (against fake-gcs-server, in
+  Docker) and the R2 binding (workerd's, on Miniflare's local R2), each
+  directly and behind `WithPrefix`,
   for the same answers to missing keys, ranges, conditional reads and
   writes, deletion, listing, copies and modification times. Memory compares
   `IfMatch` with an object's version and `IfUnmodifiedSince` with when it
@@ -615,6 +616,8 @@ python testdata/check_go_writer.py /tmp/gw && python testdata/check_go_on_python
 python testdata/check_s3_objects.py http://localhost:5555 icechunk-check   # S3 endpoint and bucket, then:
 ICECHUNK_S3_ENDPOINT=http://localhost:5555 ICECHUNK_S3_BUCKET=icechunk-check go test -run TestWriteToS3 ./internal/conformance
 python testdata/check_s3_objects.py http://localhost:5555 icechunk-check
+npm ci --prefix cfworker/testdata/workerd       # then run cfworker's tests in workerd, with a local R2 bucket:
+GOOS=js GOARCH=wasm go test -exec "node $PWD/cfworker/testdata/workerd/exec.mjs" ./cfworker
 ```
 
 [CI](.github/workflows/ci.yml) runs on every push and pull request. It runs
@@ -626,7 +629,8 @@ compares with a live icechunk-python, with `ICECHUNK_STRICT=1`: `TestPython*`,
 `TestWriterScenariosLive`, the Go-writer checks and the S3 check against
 `moto_server`. Regenerating fixtures, re-recording, `check_http.py` and R2
 under `wrangler dev` stay manual.
-Another job tests the `storage/gcsstore` module against fake-gcs-server.
+Another job tests the `storage/gcsstore` module against fake-gcs-server,
+and another runs the `cfworker` tests in workerd with Miniflare's local R2.
 [wasm-size](.github/workflows/wasm-size.yml) vets the Worker example and
 builds it with `examples/worker/build.sh`, recording the commit, Go version,
 target, flags and raw and gzipped size of `build/app.wasm` in the run's
