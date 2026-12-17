@@ -308,6 +308,17 @@ id, err := s.Commit(ctx, "add day 0", &icechunk.CommitOptions{Rebase: true}) // 
 err = repo.CreateTag(ctx, "v1", id)
 ```
 
+Or let `Repository.Transaction` open the session, run a function and
+commit, as upstream's `Repository.transaction` does. Nothing is committed
+if the function fails, and it is called once, even when the commit
+rebases:
+
+```go
+id, err := repo.Transaction(ctx, "main", "add day 1", func(s *icechunk.Session) error {
+	return appendDay(ctx, s) // the writes; an error commits nothing
+}, &icechunk.CommitOptions{Rebase: true})
+```
+
 Arrays opened through an `icezarr` store are bound to their path, as
 zarr-python's are; those from `icezarr.OpenArray` and `icezarr.CreateArray`
 are bound to their node and fail once it is replaced. Two sessions appending along one axis at once pick the same
