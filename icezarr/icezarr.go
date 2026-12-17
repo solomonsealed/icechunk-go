@@ -63,20 +63,24 @@ func (s *Store) Session() *icechunk.Session { return s.st.Session() }
 // of other encodings). Ranges outside the value are errors, as in zarr-go:
 // a suffix longer than the value, or an offset or end past it.
 func (s *Store) Get(ctx context.Context, key string, r zarr.ByteRange) ([]byte, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, false, err
+	}
 	var data []byte
 	var err error
 	switch {
 	case r.Offset < 0:
 		var size int64
 		if size, err = s.st.Size(ctx, key); err == nil {
-			if -r.Offset > size {
-				return nil, true, fmt.Errorf("icezarr: %s: suffix of %d bytes from a value of %d bytes", key, -r.Offset, size)
+			if r.Offset < -size {
+				return nil, true, &zarr.RangeError{Range: r, Size: size}
 			}
 			data, err = s.st.GetRange(ctx, key, size+r.Offset, -r.Offset)
 		}
 	case r.Length < 0: // invalid, but a missing key is reported as such first
-		if _, err = s.st.Size(ctx, key); err == nil {
-			return nil, true, fmt.Errorf("icezarr: %s: invalid byte range %v", key, r)
+		var size int64
+		if size, err = s.st.Size(ctx, key); err == nil {
+			return nil, true, &zarr.RangeError{Range: r, Size: size}
 		}
 	case r.Length == 0: // to the end
 		data, err = s.st.GetRange(ctx, key, r.Offset, -1)
@@ -85,6 +89,9 @@ func (s *Store) Get(ctx context.Context, key string, r zarr.ByteRange) ([]byte, 
 	}
 	if errors.Is(err, icechunk.ErrKeyNotFound) {
 		return nil, false, nil
+	}
+	if re, ok := errors.AsType[*icechunk.RangeError](err); ok {
+		return nil, true, &zarr.RangeError{Range: r, Size: re.Size}
 	}
 	if err != nil {
 		return nil, false, err

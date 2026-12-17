@@ -2,6 +2,7 @@ package icechunk
 
 import (
 	"errors"
+	"fmt"
 
 	"github.com/solomonsealed/icechunk-go/internal/format"
 	"github.com/solomonsealed/icechunk-go/storage"
@@ -40,5 +41,31 @@ var (
 	// Options.MaxMetadataSize.
 	ErrMetadataTooLarge = format.ErrTooLarge
 )
+
+// RangeError reports a read outside a value whose size is known.
+// A negative Length asks to read through the end of the value.
+type RangeError struct {
+	Offset int64
+	Length int64
+	Size   int64
+}
+
+func (e *RangeError) Error() string {
+	if e.Length < 0 {
+		return fmt.Sprintf("icechunk: byte range at offset %d outside a value of %d bytes", e.Offset, e.Size)
+	}
+	return fmt.Sprintf("icechunk: %d bytes at offset %d outside a value of %d bytes", e.Length, e.Offset, e.Size)
+}
+
+// rangeLength checks bounds before adding the offset and length.
+func rangeLength(off, length, size int64) (int64, error) {
+	if off < 0 || off > size || length > size-off {
+		return 0, &RangeError{Offset: off, Length: length, Size: size}
+	}
+	if length < 0 {
+		return size - off, nil
+	}
+	return length, nil
+}
 
 func isNotFound(err error) bool { return errors.Is(err, storage.ErrNotFound) }

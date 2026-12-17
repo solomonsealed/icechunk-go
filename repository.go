@@ -634,12 +634,9 @@ func (r *Repository) ReadonlySession(ctx context.Context, v Version) (*Session, 
 // fetchChunk reads bytes [off, off+length) of the chunk described by ref.
 // A negative length reads to the end of the chunk.
 func (r *Repository) fetchChunk(ctx context.Context, ref *ChunkRef, off, length int64) ([]byte, error) {
-	size := int64(ref.Size())
-	if length < 0 {
-		length = size - off
-	}
-	if off < 0 || length < 0 || off+length > size {
-		return nil, fmt.Errorf("icechunk: byte range [%d, %d) outside chunk of %d bytes", off, off+length, size)
+	length, err := rangeLength(off, length, int64(ref.Size()))
+	if err != nil {
+		return nil, err
 	}
 	if length == 0 {
 		return []byte{}, nil // nothing to fetch (and "bytes=n-(n-1)" is not a valid range)
