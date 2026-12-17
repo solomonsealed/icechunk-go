@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"sync"
 	"testing"
 
 	icechunk "github.com/solomonsealed/icechunk-go"
@@ -269,6 +271,69 @@ func TestCreateNode(t *testing.T) {
 	}
 	if err := ro.CreateNode(ctx, "/z", group); !errors.Is(err, icechunk.ErrReadOnlySession) {
 		t.Errorf("create in a read-only session: %v", err)
+	}
+}
+
+// TestCreateNodeKeepsConcurrentParents: a parent group created while a
+// node is created below it is kept, not replaced with an empty group, as
+// zarr-python keeps it (it creates parents with set_if_not_exists).
+func TestCreateNodeKeepsConcurrentParents(t *testing.T) {
+	ctx := context.Background()
+	repo, err := icechunk.Create(ctx, storage.NewMemory(nil), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := repo.WritableSession(ctx, "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Each run creates /pK/x and /pK at the same time, for 8 values of K:
+	// the creates wait for each other's locks, which leaves time between
+	// finding a parent missing and creating it.
+	const runs, pairs = 1000, 8
+	lost := 0
+	for range runs {
+		var wg sync.WaitGroup
+		var children, parents [pairs]error
+		start := make(chan struct{})
+		for k := range pairs {
+			wg.Go(func() {
+				<-start
+				children[k] = s.CreateGroup(ctx, fmt.Sprintf("/p%d/x", k), nil)
+			})
+			wg.Go(func() {
+				<-start
+				parents[k] = s.CreateGroup(ctx, fmt.Sprintf("/p%d", k), map[string]any{"title": "kept"})
+			})
+		}
+		close(start)
+		wg.Wait()
+		for k := range pairs {
+			p := fmt.Sprintf("/p%d", k)
+			if children[k] != nil {
+				t.Fatalf("create %s/x: %v", p, children[k])
+			}
+			// Creating /pK may find it created already, as a parent.
+			if err := parents[k]; err != nil && !errors.Is(err, icechunk.ErrAlreadyExists) {
+				t.Fatalf("create %s: %v", p, err)
+			}
+			attrs, err := s.Attributes(p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if parents[k] == nil && attrs["title"] != "kept" {
+				lost++
+			}
+			if n, err := s.Node(p + "/x"); err != nil || n.Type != icechunk.GroupNode {
+				t.Fatalf("%s/x: %v", p, err)
+			}
+			if err := s.DeleteNode(ctx, p); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if lost > 0 {
+		t.Errorf("%d of %d groups were created and lost their attributes", lost, runs*pairs)
 	}
 }
 
