@@ -331,6 +331,8 @@ func (s *Session) writable() (storage.Writer, error) {
 
 // SetMetadata creates or updates the array or group at path from its
 // zarr.json document, like writing "<path>/zarr.json" to a Zarr store.
+// Like upstream's store, it creates no parents and accepts a path below
+// an array; CreateNode refuses both.
 func (s *Session) SetMetadata(ctx context.Context, path string, zarrJSON []byte) error {
 	if _, err := s.writable(); err != nil {
 		return err
@@ -353,11 +355,6 @@ func (s *Session) SetMetadata(ctx context.Context, path string, zarrJSON []byte)
 	existing, err := s.nodeLocked(path)
 	switch {
 	case errors.Is(err, ErrNodeNotFound):
-		for _, anc := range ancestors(path) {
-			if an, err := s.nodeLocked(anc); err == nil && an.Type != GroupNode {
-				return fmt.Errorf("%w: cannot create %s inside array %s", ErrAlreadyExists, path, anc)
-			}
-		}
 		n := &Node{ID: randomNodeID(), Path: path, Type: typ, ZarrMetadata: doc}
 		if typ == ArrayNode {
 			n.Array = &ArrayInfo{Shape: edit.shape, DimensionNames: edit.dims}
