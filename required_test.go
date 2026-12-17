@@ -281,7 +281,7 @@ func TestMissingRequiredFields(t *testing.T) {
 	// A transaction log: read whole.
 	{
 		f := &file{kind: format.FileTypeTransactionLog, readers: map[string]func([]byte) error{
-			"parseTxLog": func(raw []byte) error { _, _, err := parseTxLog(raw, 0); return err },
+			"parseTxLog": func(raw []byte) error { _, err := parseTxLog(raw, 0); return err },
 		}}
 		f.header, f.buf = payload("transactions/"+c2.String(), f.kind)
 		root := fbs.GetRootAsTransactionLog(f.buf, 0)
@@ -363,7 +363,7 @@ func TestZeroPayloads(t *testing.T) {
 		{format.FileTypeRepoInfo, "Repo.tags", func(raw []byte) error { _, err := parseRepoDoc(raw, 0); return err }},
 		{format.FileTypeSnapshot, "Snapshot.id", func(raw []byte) error { _, err := parseSnapshot(raw, 0); return err }},
 		{format.FileTypeManifest, "Manifest.id", func(raw []byte) error { _, err := parseManifest(raw, 0); return err }},
-		{format.FileTypeTransactionLog, "TransactionLog.id", func(raw []byte) error { _, _, err := parseTxLog(raw, 0); return err }},
+		{format.FileTypeTransactionLog, "TransactionLog.id", func(raw []byte) error { _, err := parseTxLog(raw, 0); return err }},
 	} {
 		for _, n := range []int{0, 1, 3, 4, 5, 8, 64, 4096, 2 << 20} {
 			for _, compressed := range []bool{false, true} {

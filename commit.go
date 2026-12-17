@@ -1121,11 +1121,11 @@ func (s *Session) checkRebase(ctx context.Context, base, tip SnapshotID) error {
 		if err != nil {
 			return conflict(fmt.Sprintf("cannot read transaction log of %s: %v", id, err))
 		}
-		tx, moves, err := parseTxLog(raw, s.repo.opts.MaxMetadataSize)
+		tx, err := parseTxLog(raw, s.repo.opts.MaxMetadataSize)
 		if err != nil {
 			return err
 		}
-		if moves > 0 {
+		if len(tx.moved) > 0 {
 			return conflict(fmt.Sprintf("commit %s moved nodes", id))
 		}
 		for _, list := range [][]NodeID{tx.updatedGroups, tx.updatedArrays, tx.deletedGroups, tx.deletedArrays} {

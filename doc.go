@@ -21,7 +21,8 @@
 // ErrConflict, unless CommitOptions.Rebase applies the changes on top of
 // the other commit when they do not touch the same nodes or chunks.
 // Branches and tags are changed through the Repository, which also reads
-// the history (Ancestry, OpsLog).
+// the history (Ancestry, OpsLog) and what changed between two snapshots
+// (Diff).
 //
 // Package icezarr reads and writes a session's arrays with zarr-go
 // (github.com/solomonsealed/zarr-go): icezarr.OpenArray and
