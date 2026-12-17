@@ -141,9 +141,32 @@ func (h *ArrayHandle) DeleteChunk(ctx context.Context, coords []uint32, zarrJSON
 	return h.s.setChunkRef(n.Path, coords, nil, h.check(coords, zarrJSON))
 }
 
+// SetMetadata stores zarrJSON, an array's zarr.json, as the zarr.json of
+// the handle's array, as Session.SetMetadata does. When expected is not
+// nil, it is stored only if the array's zarr.json is then exactly
+// expected, as the caller made zarrJSON from, and the write fails with
+// ErrMetadataChanged otherwise. As with SetChunk, both checks, that the
+// path still holds the handle's array and that its zarr.json is expected,
+// are made under the session's lock, together with storing zarrJSON.
+func (h *ArrayHandle) SetMetadata(ctx context.Context, zarrJSON, expected []byte) error {
+	return h.s.setMetadata(h.path, zarrJSON, h.checkNode(expected))
+}
+
 // check accepts the node a chunk is about to be recorded on: the handle's
 // own, with zarr.json zarrJSON (if not nil) and coords inside its grid.
 func (h *ArrayHandle) check(coords []uint32, zarrJSON []byte) func(*Node) error {
+	checkNode := h.checkNode(zarrJSON)
+	return func(cur *Node) error {
+		if err := checkNode(cur); err != nil {
+			return err
+		}
+		return h.s.checkCoords(cur, coords)
+	}
+}
+
+// checkNode accepts the handle's own node, with zarr.json zarrJSON (if not
+// nil).
+func (h *ArrayHandle) checkNode(zarrJSON []byte) func(*Node) error {
 	return func(cur *Node) error {
 		if cur.ID != h.id {
 			return h.replaced()
@@ -151,6 +174,6 @@ func (h *ArrayHandle) check(coords []uint32, zarrJSON []byte) func(*Node) error 
 		if zarrJSON != nil && !bytes.Equal(cur.ZarrMetadata, zarrJSON) {
 			return fmt.Errorf("%w: the zarr.json of %s is not the one the write was made for", ErrMetadataChanged, h.path)
 		}
-		return h.s.checkCoords(cur, coords)
+		return nil
 	}
 }

@@ -83,8 +83,8 @@ func TestArrayHandleChunks(t *testing.T) {
 	}
 }
 
-// TestArrayHandleZarrJSON: a write made for a zarr.json is recorded only
-// while the array has that zarr.json.
+// TestArrayHandleZarrJSON: a write made for a zarr.json, of chunks or of
+// another zarr.json, is recorded only while the array has that zarr.json.
 func TestArrayHandleZarrJSON(t *testing.T) {
 	ctx := context.Background()
 	_, s := handleRepo(t, true)
@@ -118,6 +118,26 @@ func TestArrayHandleZarrJSON(t *testing.T) {
 	}
 	if err := h.SetChunk(ctx, []uint32{0}, int32Bytes(5, 6), other); err != nil {
 		t.Errorf("write for the new zarr.json: %v", err)
+	}
+
+	third := bytes.Replace(doc, []byte(`"attributes":{}`), []byte(`"attributes":{"k":2}`), 1)
+	if err := h.SetMetadata(ctx, third, doc); !errors.Is(err, icechunk.ErrMetadataChanged) {
+		t.Errorf("zarr.json made from the old zarr.json: %v", err)
+	}
+	if n, err := h.Node(); err != nil || !bytes.Equal(n.ZarrMetadata, other) {
+		t.Errorf("zarr.json after the refused write: %s, %v", n.ZarrMetadata, err)
+	}
+	if err := h.SetMetadata(ctx, third, other); err != nil {
+		t.Errorf("zarr.json made from the new zarr.json: %v", err)
+	}
+	if n, err := h.Node(); err != nil || !bytes.Equal(n.ZarrMetadata, third) {
+		t.Errorf("zarr.json after the write: %s, %v", n.ZarrMetadata, err)
+	}
+	if err := h.SetMetadata(ctx, doc, nil); err != nil {
+		t.Errorf("zarr.json made from any zarr.json: %v", err)
+	}
+	if n, err := h.Node(); err != nil || !bytes.Equal(n.ZarrMetadata, doc) {
+		t.Errorf("zarr.json after the unchecked write: %s, %v", n.ZarrMetadata, err)
 	}
 }
 
@@ -154,6 +174,9 @@ func TestArrayHandleLifetime(t *testing.T) {
 	if err := h.DeleteChunk(ctx, []uint32{0}, nil); !errors.Is(err, icechunk.ErrReadOnlySession) {
 		t.Errorf("delete after the commit: %v", err)
 	}
+	if err := h.SetMetadata(ctx, int32Array([]uint64{6}, []uint64{2}), nil); !errors.Is(err, icechunk.ErrReadOnlySession) {
+		t.Errorf("zarr.json after the commit: %v", err)
+	}
 
 	s, err = repo.WritableSession(ctx, "main")
 	if err != nil {
@@ -169,6 +192,12 @@ func TestArrayHandleLifetime(t *testing.T) {
 	if _, err := h.Node(); !errors.Is(err, icechunk.ErrNodeNotFound) {
 		t.Errorf("Node after delete: %v", err)
 	}
+	if err := h.SetMetadata(ctx, int32Array([]uint64{6}, []uint64{2}), nil); !errors.Is(err, icechunk.ErrNodeNotFound) {
+		t.Errorf("zarr.json after delete: %v", err)
+	}
+	if _, err := s.Node("/a"); !errors.Is(err, icechunk.ErrNodeNotFound) {
+		t.Errorf("zarr.json after delete recreated the array: %v", err)
+	}
 	if err := s.SetMetadata(ctx, "/a", int32Array([]uint64{4}, []uint64{2})); err != nil {
 		t.Fatal(err)
 	}
@@ -183,6 +212,12 @@ func TestArrayHandleLifetime(t *testing.T) {
 	}
 	if err := h.DeleteChunk(ctx, []uint32{0}, nil); !errors.Is(err, icechunk.ErrNodeNotFound) {
 		t.Errorf("delete after replace: %v", err)
+	}
+	if err := h.SetMetadata(ctx, int32Array([]uint64{6}, []uint64{2}), nil); !errors.Is(err, icechunk.ErrNodeNotFound) {
+		t.Errorf("zarr.json after replace: %v", err)
+	}
+	if n, err := s.Node("/a"); err != nil || !bytes.Equal(n.ZarrMetadata, int32Array([]uint64{4}, []uint64{2})) {
+		t.Errorf("the replacement's zarr.json: %v", err)
 	}
 	if _, ok, err := s.GetChunk(ctx, "/a", []uint32{0}); err != nil || ok {
 		t.Errorf("the replacement holds chunk 0: %v, %v", ok, err)

@@ -116,7 +116,13 @@ func (c *chunkSource) prepareWrite(ctx context.Context) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := c.h.Session().SetMetadata(ctx, n.Path, doc); err != nil {
+	if testHookBeforeRepair != nil {
+		testHookBeforeRepair()
+	}
+	// Stored only over the zarr.json it repairs: one the session changed
+	// since is vetted again (see write), and an array that replaced this
+	// one is left alone.
+	if err := c.h.SetMetadata(ctx, doc, n.ZarrMetadata); err != nil {
 		return nil, err
 	}
 	if n, err = c.h.Node(); err != nil {
@@ -130,6 +136,10 @@ func (c *chunkSource) prepareWrite(ctx context.Context) ([]byte, error) {
 	}
 	return n.ZarrMetadata, nil
 }
+
+// testHookBeforeRepair, if not nil, runs just before prepareWrite stores
+// a repair: tests change the array there.
+var testHookBeforeRepair func()
 
 // vet checks that n, the array's node, lays out chunks as it did when the
 // array was opened, under keys upstream's store can address (see
@@ -161,15 +171,15 @@ func (c *chunkSource) isVetted(doc []byte) bool {
 }
 
 // write records a chunk write or deletion under the zarr.json prepareWrite
-// returns. If the zarr.json changes before the write is recorded, it is
-// checked again and the write retried, once.
+// returns. If the zarr.json changes before the write, or the repair
+// prepareWrite stores, is recorded, it is checked again and the write
+// retried, once.
 func (c *chunkSource) write(ctx context.Context, record func(zarrJSON []byte) error) error {
 	for retried := false; ; retried = true {
 		doc, err := c.prepareWrite(ctx)
-		if err != nil {
-			return err
+		if err == nil {
+			err = record(doc)
 		}
-		err = record(doc)
 		if retried || !errors.Is(err, icechunk.ErrMetadataChanged) {
 			return err
 		}
