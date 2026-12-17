@@ -71,12 +71,12 @@ id, err := s.Commit(ctx, "add a day", nil)
 
 Other Zarr libraries can use `Session.Store()` in the same way. It is the
 session as a Zarr v3 key/value store with upstream's keys (`Get`,
-`GetRange`, `Set`, `Delete`, `Size`, `ListDir`, `WalkKeys`), which
-`icezarr` adapts for zarr-go. `Session.ArrayHandle` reads and writes the
-encoded chunks of one array, bound to its node, as `icezarr.OpenArray`
-does. The `icechunk` package itself does not depend on zarr-go: programs
-that only need Icechunk, such as ones that read history or copy encoded
-chunks, do not build zarr-go's codecs in.
+`GetRange`, `Set`, `SetIfNotExists`, `Delete`, `Size`, `ListDir`,
+`WalkKeys`), which `icezarr` adapts for zarr-go. `Session.ArrayHandle`
+reads and writes the encoded chunks of one array, bound to its node, as
+`icezarr.OpenArray` does. The `icechunk` package itself does not depend
+on zarr-go: programs that only need Icechunk, such as ones that read
+history or copy encoded chunks, do not build zarr-go's codecs in.
 
 [`examples/go-writer`](examples/go-writer) is a complete program that
 appends a day of data per run, to a local directory or an R2 bucket. It is

@@ -384,6 +384,94 @@ func (st *Store) Set(ctx context.Context, key string, value []byte) error {
 	return st.s.SetChunk(ctx, k.path, k.coords, value)
 }
 
+// SetIfNotExists writes a value as Set does, but only if key has none: a
+// zarr.json key where no group or array is, or a chunk key whose chunk
+// was never written, or was deleted. Otherwise it leaves the value as it
+// is. It
+// returns nil either way, as upstream's set_if_not_exists does, and fails
+// only where Set would. Within the session, looking the key up and
+// writing it are one step with respect to every other write: zarr-python
+// creates missing parent groups with it, so that a group created at the
+// same time is kept.
+func (st *Store) SetIfNotExists(ctx context.Context, key string, value []byte) error {
+	k, err := parseKey(key)
+	if err != nil {
+		return fmt.Errorf("%w: %q is neither a zarr.json nor a chunk key of the default encoding", ErrInvalidKey, key)
+	}
+	if k.metadata {
+		return st.s.setMetadataIfAbsent(k.path, value)
+	}
+	return st.s.setChunkIfAbsent(ctx, k.path, k.coords, value)
+}
+
+// setMetadataIfAbsent creates the node that zarrJSON describes at path,
+// as SetMetadata does, unless a node is there, under one hold of the
+// session's lock.
+func (s *Session) setMetadataIfAbsent(path string, zarrJSON []byte) error {
+	if _, err := s.writable(); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.cs == nil {
+		return ErrReadOnlySession
+	}
+	if _, err := s.nodeLocked(path); !errors.Is(err, ErrNodeNotFound) {
+		return err // nil: the node is kept
+	}
+	typ, edit, err := parseNodeMetadata(zarrJSON)
+	if err != nil {
+		return err
+	}
+	for _, anc := range ancestors(path) {
+		if an, err := s.nodeLocked(anc); err == nil && an.Type != GroupNode {
+			return fmt.Errorf("%w: cannot create %s inside array %s", ErrAlreadyExists, path, anc)
+		}
+	}
+	s.gen++
+	n := &Node{ID: randomNodeID(), Path: path, Type: typ, ZarrMetadata: append([]byte(nil), zarrJSON...)}
+	if typ == ArrayNode {
+		n.Array = &ArrayInfo{Shape: edit.shape, DimensionNames: edit.dims}
+	}
+	s.cs.newNodes[path] = n
+	return nil
+}
+
+// errChunkKept stops setChunkIfAbsent from recording over a chunk.
+var errChunkKept = errors.New("icechunk: chunk kept")
+
+// setChunkIfAbsent stores a chunk, as SetChunk does, unless the chunk
+// has a value. The snapshot's chunks stay as they are for the session, so
+// they are looked up first; the session's own edits are looked up again
+// under the lock that records the chunk. A chunk found then was uploaded
+// for nothing, if it was too large to be kept inline.
+func (s *Session) setChunkIfAbsent(ctx context.Context, path string, coords []uint32, data []byte) error {
+	if _, err := s.writable(); err != nil {
+		return err
+	}
+	n, err := s.arrayNode(path)
+	if err != nil {
+		return err
+	}
+	if ref, err := s.chunkRef(ctx, n, coords); err != nil || ref != nil {
+		return err
+	}
+	same := sameNode(n)
+	err = s.putChunk(ctx, n, coords, data, func(cur *Node) error {
+		if err := same(cur); err != nil {
+			return err
+		}
+		if e, ok := s.cs.chunks[cur.ID][coordsKey(coords)]; ok && e.ref != nil {
+			return errChunkKept
+		}
+		return nil
+	})
+	if errors.Is(err, errChunkKept) {
+		return nil
+	}
+	return err
+}
+
 // Delete removes a key: a node (with everything below it) for metadata
 // keys, a chunk for chunk keys.
 func (st *Store) Delete(ctx context.Context, key string) error {

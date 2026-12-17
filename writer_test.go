@@ -412,6 +412,164 @@ func TestStoreSetDelete(t *testing.T) {
 	}
 }
 
+// SetIfNotExists writes a key only where it has no value, as upstream's
+// set_if_not_exists does, and fails only where Set would.
+func TestStoreSetIfNotExists(t *testing.T) {
+	ctx := context.Background()
+	repo, _ := icechunk.Create(ctx, storage.NewMemory(nil), nil)
+	s, _ := repo.WritableSession(ctx, "main")
+	st := s.Store()
+	group := func(title string) []byte {
+		return fmt.Appendf(nil, `{"zarr_format":3,"node_type":"group","attributes":{"title":%q}}`, title)
+	}
+	array := int32Array([]uint64{4}, []uint64{2})
+	for _, c := range []struct {
+		key   string
+		value []byte
+	}{
+		{"zarr.json", group("root")},
+		{"zarr.json", group("another root")},
+		{"a/zarr.json", array},
+		{"a/zarr.json", group("not an array")}, // a node of either kind is kept
+		{"a/zarr.json", []byte("not json")},    // and the value is not read
+		{"a/c/0", int32Bytes(1, 2)},
+		{"a/c/0", int32Bytes(3, 4)},
+	} {
+		if err := st.SetIfNotExists(ctx, c.key, c.value); err != nil {
+			t.Errorf("SetIfNotExists(%s, %s): %v", c.key, c.value, err)
+		}
+	}
+	if attrs, err := s.Attributes("/"); err != nil || attrs["title"] != "root" {
+		t.Errorf("root attributes %v, %v", attrs, err)
+	}
+	if n, err := s.Node("/a"); err != nil || !bytes.Equal(n.ZarrMetadata, array) {
+		t.Errorf("/a: %v", err)
+	}
+	if got := readInt32s(t, s, "a"); !slices.Equal(got, []int32{1, 2, -1, -1}) {
+		t.Errorf("/a reads %v", got)
+	}
+	for _, c := range []struct {
+		key   string
+		value []byte
+		err   error
+	}{
+		{"a/b/zarr.json", group("inside an array"), icechunk.ErrAlreadyExists},
+		{"b/zarr.json", []byte("not json"), icechunk.ErrInvalidMetadata},
+		{"b/.zgroup", []byte("{}"), icechunk.ErrInvalidKey},
+		{"a/c/2", int32Bytes(5, 6), icechunk.ErrInvalidChunkCoords},
+		{"/c/0", int32Bytes(5, 6), icechunk.ErrNotAnArray},
+	} {
+		if err := st.SetIfNotExists(ctx, c.key, c.value); !errors.Is(err, c.err) {
+			t.Errorf("SetIfNotExists(%s): %v, want %v", c.key, err, c.err)
+		}
+	}
+
+	// Committed chunks are kept too, until deleted.
+	if _, err := s.Commit(ctx, "chunk 0", nil); err != nil {
+		t.Fatal(err)
+	}
+	s, _ = repo.WritableSession(ctx, "main")
+	st = s.Store()
+	for _, c := range []struct {
+		key   string
+		value []byte
+	}{
+		{"a/c/0", int32Bytes(5, 6)},
+		{"a/c/1", int32Bytes(7, 8)},
+	} {
+		if err := st.SetIfNotExists(ctx, c.key, c.value); err != nil {
+			t.Errorf("SetIfNotExists(%s): %v", c.key, err)
+		}
+	}
+	if got := readInt32s(t, s, "a"); !slices.Equal(got, []int32{1, 2, 7, 8}) {
+		t.Errorf("/a reads %v", got)
+	}
+	if err := st.Delete(ctx, "a/c/0"); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetIfNotExists(ctx, "a/c/0", int32Bytes(9, 9)); err != nil {
+		t.Fatal(err)
+	}
+	if got := readInt32s(t, s, "a"); !slices.Equal(got, []int32{9, 9, 7, 8}) {
+		t.Errorf("/a reads %v after a deleted chunk was written", got)
+	}
+	r, _ := repo.ReadonlySession(ctx, icechunk.AtBranch("main"))
+	if err := r.Store().SetIfNotExists(ctx, "b/zarr.json", group("b")); !errors.Is(err, icechunk.ErrReadOnlySession) {
+		t.Errorf("SetIfNotExists in a read-only session: %v", err)
+	}
+}
+
+// A value written with Set while SetIfNotExists writes another under the
+// same key is kept, whichever comes first: zarr-python and zarr-go create
+// a node with Set and its missing parents with SetIfNotExists. Each run
+// races 8 such pairs, for group metadata and then for chunks.
+func TestStoreSetIfNotExistsKeepsConcurrentSet(t *testing.T) {
+	ctx := context.Background()
+	repo, _ := icechunk.Create(ctx, storage.NewMemory(nil), nil)
+	s, _ := repo.WritableSession(ctx, "main")
+	st := s.Store()
+	const runs, pairs = 1000, 8
+	if err := s.SetMetadata(ctx, "/x", int32Array([]uint64{2 * pairs}, []uint64{2})); err != nil {
+		t.Fatal(err)
+	}
+	race := func(key func(k int) string, weak, strong []byte, kept func(k int) bool, clear func(k int) error) (lost int) {
+		for range runs {
+			var wg sync.WaitGroup
+			errs := make([]error, 2*pairs)
+			start := make(chan struct{})
+			for k := range pairs {
+				wg.Go(func() {
+					<-start
+					errs[2*k] = st.SetIfNotExists(ctx, key(k), weak)
+				})
+				wg.Go(func() {
+					<-start
+					errs[2*k+1] = st.Set(ctx, key(k), strong)
+				})
+			}
+			close(start)
+			wg.Wait()
+			for _, err := range errs {
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			for k := range pairs {
+				if !kept(k) {
+					lost++
+				}
+				if err := clear(k); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		return lost
+	}
+
+	lost := race(func(k int) string { return fmt.Sprintf("p%d/zarr.json", k) },
+		[]byte(`{"zarr_format":3,"node_type":"group","attributes":{}}`),
+		[]byte(`{"zarr_format":3,"node_type":"group","attributes":{"title":"kept"}}`),
+		func(k int) bool {
+			attrs, err := s.Attributes(fmt.Sprintf("/p%d", k))
+			return err == nil && attrs["title"] == "kept"
+		},
+		func(k int) error { return s.DeleteNode(ctx, fmt.Sprintf("/p%d", k)) })
+	if lost > 0 {
+		t.Errorf("%d of %d groups lost their attributes", lost, runs*pairs)
+	}
+
+	lost = race(func(k int) string { return fmt.Sprintf("x/c/%d", k) },
+		int32Bytes(0, 0), int32Bytes(1, 1),
+		func(k int) bool {
+			data, _, err := s.GetChunk(ctx, "/x", []uint32{uint32(k)})
+			return err == nil && bytes.Equal(data, int32Bytes(1, 1))
+		},
+		func(k int) error { return s.DeleteChunk(ctx, "/x", []uint32{uint32(k)}) })
+	if lost > 0 {
+		t.Errorf("%d of %d chunks lost their value", lost, runs*pairs)
+	}
+}
+
 // ---------------------------------------------------------------------------
 // Regression tests for issues found in review of the writer
 

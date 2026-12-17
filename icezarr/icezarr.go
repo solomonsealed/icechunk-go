@@ -100,6 +100,16 @@ func (s *Store) Set(ctx context.Context, key string, value []byte) error {
 	return writeErr(s.st.Set(ctx, key, value))
 }
 
+// SetIfNotExists writes a value as Set does, but only if key has none,
+// and returns nil either way, as zarr-python's set_if_not_exists does:
+// looking the key up and writing it are one step within the session (see
+// icechunk.Store.SetIfNotExists). zarr-go releases with
+// zarr.SetIfNotExister create missing parent groups with it, so that a
+// group created at the same time is kept.
+func (s *Store) SetIfNotExists(ctx context.Context, key string, value []byte) error {
+	return writeErr(s.st.SetIfNotExists(ctx, key, value))
+}
+
 // Delete removes a key. Deleting "<path>/zarr.json" removes the node at
 // path and everything below it, as upstream's store does. Deleting a key
 // that is not there is not an error, as zarr-go's stores and upstream's
