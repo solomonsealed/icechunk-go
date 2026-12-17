@@ -35,7 +35,8 @@
 // Other array libraries build on Session.Store, the session as a Zarr v3
 // key/value store with the keys upstream's store has
 // ("temperature/zarr.json", "temperature/c/0/0/0"), or on ArrayHandle,
-// which reads and writes the encoded chunks of one array.
+// which reads and writes the encoded chunks of one array. Session.FS gives
+// a read-only session's keys as an io/fs file system.
 //
 // Errors wrap the sentinel errors of this package, such as
 // ErrNodeNotFound and ErrConflict, for errors.Is.

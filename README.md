@@ -127,7 +127,10 @@ and either can append to a repository the other wrote.
   Zarr key/value view (`Store`) using upstream's key layout. Besides
   upstream's listings, `Store.WalkKeys` yields keys by string prefix as it
   finds them, reading only the manifests that can hold matching chunks, so
-  a caller can stop early with bounded memory. `icezarr.NewStore` makes a
+  a caller can stop early with bounded memory. `Session.FS`, also a Go
+  addition, makes a read-only session's snapshot an `io/fs` file system of
+  those keys, for `fs.WalkDir`, `http.FileServerFS` or zarr-go's
+  `FSStore`; its files read chunks by range. `icezarr.NewStore` makes a
   session a zarr-go store, as icechunk-python's `session.store` is a
   zarr-python store, so zarr-go's own `OpenArray`, `CreateArray`, groups,
   `Append`, `Resize` and `SetAttributes` work on a repository. Creating a
@@ -298,6 +301,7 @@ for si, err := range repo.Ancestry(ctx, icechunk.AtBranch("main")) { /* commits 
 d, err := repo.Diff(ctx, icechunk.AtTag("v1"), icechunk.AtBranch("main"))  // d.UpdatedChunks["/temperature"]
 raw, err := session.Store().Get(ctx, "temperature/c/0/0/0")      // Zarr key/value view
 for key, err := range session.Store().WalkKeys(ctx, "temperature/c/0/") { /* keys as found */ }
+fsys, err := session.FS(ctx)                                       // io/fs view, e.g. http.FileServerFS(fsys)
 ```
 
 Committing when another writer may have moved the branch, then tagging
