@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/solomonsealed/icechunk-go/internal/storagetest"
+	"github.com/solomonsealed/icechunk-go/storage/storagetest"
 	"github.com/solomonsealed/icechunk-go/storage"
 )
 

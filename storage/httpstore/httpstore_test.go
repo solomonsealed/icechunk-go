@@ -27,7 +27,7 @@ import (
 
 	icechunk "github.com/solomonsealed/icechunk-go"
 	"github.com/solomonsealed/icechunk-go/icezarr"
-	"github.com/solomonsealed/icechunk-go/internal/storagetest"
+	"github.com/solomonsealed/icechunk-go/storage/storagetest"
 	"github.com/solomonsealed/icechunk-go/storage"
 	"github.com/solomonsealed/icechunk-go/storage/httpstore"
 	zarr "github.com/solomonsealed/zarr-go"

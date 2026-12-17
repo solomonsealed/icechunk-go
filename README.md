@@ -515,7 +515,7 @@ open an issue, which is worth doing for anything long-lived.
 - `testdata/check_http.py` compares zarr-python reading through the HTTP
   service (native or the Worker) with icechunk-python reading the repository
   directly.
-- Storage backends: `internal/storagetest` checks memory, local files and
+- Storage backends: `storage/storagetest` checks memory, local files and
   the S3 store (against a fake S3), each directly and behind `WithPrefix`,
   for the same answers to missing keys, ranges, conditional reads and
   writes, deletion, listing, copies and modification times. Memory compares
