@@ -94,6 +94,7 @@ type step struct {
 	Path         string          `json:"path"`
 	Name         string          `json:"name"`
 	At           string          `json:"at"`
+	From         string          `json:"from"`
 	Message      string          `json:"message"`
 	Metadata     map[string]any  `json:"metadata"`
 	Rebase       bool            `json:"rebase"`
@@ -288,7 +289,14 @@ func (r *goRunner) do(ctx context.Context, st step) error {
 		case "create_branch":
 			return r.repo.CreateBranch(ctx, st.Name, id)
 		case "reset_branch":
-			return r.repo.ResetBranch(ctx, st.Name, id)
+			if st.From == "" {
+				return r.repo.ResetBranch(ctx, st.Name, id)
+			}
+			from, err := r.snapshot(ctx, st.From)
+			if err != nil {
+				return err
+			}
+			return r.repo.ResetBranchFrom(ctx, st.Name, id, from)
 		}
 		return r.repo.CreateTag(ctx, st.Name, id)
 	case "delete_branch":

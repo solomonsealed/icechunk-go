@@ -1,0 +1,399 @@
+{
+ "_meta": {
+  "icechunk": "2.4.2",
+  "numpy": "2.5.5",
+  "zarr": "3.4.2"
+ },
+ "canonical": {
+  "ancestry": {
+   "branch:main": [
+    "after",
+    "newer on main",
+    "staged 1",
+    "c1",
+    "Repository initialized"
+   ],
+   "branch:scratch": [
+    "c1",
+    "Repository initialized"
+   ]
+  },
+  "branches": {
+   "main": "after",
+   "scratch": "c1"
+  },
+  "commits": {
+   "Repository initialized": {
+    "metadata": {
+     "__icechunk": {
+      "is_root": true
+     }
+    },
+    "parent": null
+   },
+   "after": {
+    "metadata": {},
+    "parent": "newer on main"
+   },
+   "c1": {
+    "metadata": {},
+    "parent": "Repository initialized"
+   },
+   "newer on main": {
+    "metadata": {},
+    "parent": "staged 1"
+   },
+   "staged 1": {
+    "metadata": {},
+    "parent": "c1"
+   },
+   "staged 2": {
+    "metadata": {},
+    "parent": "staged 1"
+   }
+  },
+  "config": null,
+  "deleted_tags": [],
+  "diffs": {
+   "after": {
+    "deleted_arrays": [],
+    "deleted_groups": [],
+    "new_arrays": [],
+    "new_groups": [
+     "/after"
+    ],
+    "updated_arrays": [],
+    "updated_chunks": {},
+    "updated_groups": []
+   },
+   "c1": {
+    "deleted_arrays": [],
+    "deleted_groups": [],
+    "new_arrays": [],
+    "new_groups": [
+     "/"
+    ],
+    "updated_arrays": [],
+    "updated_chunks": {},
+    "updated_groups": []
+   },
+   "newer on main": {
+    "deleted_arrays": [],
+    "deleted_groups": [],
+    "new_arrays": [],
+    "new_groups": [
+     "/newer"
+    ],
+    "updated_arrays": [],
+    "updated_chunks": {},
+    "updated_groups": []
+   },
+   "staged 1": {
+    "deleted_arrays": [],
+    "deleted_groups": [],
+    "new_arrays": [],
+    "new_groups": [
+     "/staged1"
+    ],
+    "updated_arrays": [],
+    "updated_chunks": {},
+    "updated_groups": []
+   },
+   "staged 2": {
+    "deleted_arrays": [],
+    "deleted_groups": [],
+    "new_arrays": [],
+    "new_groups": [
+     "/staged2"
+    ],
+    "updated_arrays": [],
+    "updated_chunks": {},
+    "updated_groups": []
+   }
+  },
+  "feature_flags": {
+   "disabled": [],
+   "enabled": []
+  },
+  "ops_log": [
+   [
+    "NewCommit",
+    "main",
+    "after",
+    null
+   ],
+   [
+    "BranchReset",
+    "scratch",
+    null,
+    "staged 2"
+   ],
+   [
+    "NewCommit",
+    "main",
+    "newer on main",
+    null
+   ],
+   [
+    "NewCommit",
+    "scratch",
+    "staged 2",
+    null
+   ],
+   [
+    "BranchReset",
+    "main",
+    null,
+    "c1"
+   ],
+   [
+    "NewCommit",
+    "scratch",
+    "staged 1",
+    null
+   ],
+   [
+    "BranchCreated",
+    "scratch",
+    null,
+    null
+   ],
+   [
+    "NewCommit",
+    "main",
+    "c1",
+    null
+   ],
+   [
+    "RepoInitialized",
+    null,
+    null,
+    null
+   ]
+  ],
+  "snapshots": {
+   "Repository initialized": {
+    "keys": [],
+    "nodes": {}
+   },
+   "after": {
+    "keys": [
+     "after/zarr.json",
+     "newer/zarr.json",
+     "staged1/zarr.json",
+     "zarr.json"
+    ],
+    "nodes": {
+     "/": {
+      "type": "group",
+      "zarr_json": {
+       "node_type": "group",
+       "zarr_format": 3
+      }
+     },
+     "/after": {
+      "type": "group",
+      "zarr_json": {
+       "node_type": "group",
+       "zarr_format": 3
+      }
+     },
+     "/newer": {
+      "type": "group",
+      "zarr_json": {
+       "node_type": "group",
+       "zarr_format": 3
+      }
+     },
+     "/staged1": {
+      "type": "group",
+      "zarr_json": {
+       "node_type": "group",
+       "zarr_format": 3
+      }
+     }
+    }
+   },
+   "c1": {
+    "keys": [
+     "zarr.json"
+    ],
+    "nodes": {
+     "/": {
+      "type": "group",
+      "zarr_json": {
+       "node_type": "group",
+       "zarr_format": 3
+      }
+     }
+    }
+   },
+   "newer on main": {
+    "keys": [
+     "newer/zarr.json",
+     "staged1/zarr.json",
+     "zarr.json"
+    ],
+    "nodes": {
+     "/": {
+      "type": "group",
+      "zarr_json": {
+       "node_type": "group",
+       "zarr_format": 3
+      }
+     },
+     "/newer": {
+      "type": "group",
+      "zarr_json": {
+       "node_type": "group",
+       "zarr_format": 3
+      }
+     },
+     "/staged1": {
+      "type": "group",
+      "zarr_json": {
+       "node_type": "group",
+       "zarr_format": 3
+      }
+     }
+    }
+   },
+   "staged 1": {
+    "keys": [
+     "staged1/zarr.json",
+     "zarr.json"
+    ],
+    "nodes": {
+     "/": {
+      "type": "group",
+      "zarr_json": {
+       "node_type": "group",
+       "zarr_format": 3
+      }
+     },
+     "/staged1": {
+      "type": "group",
+      "zarr_json": {
+       "node_type": "group",
+       "zarr_format": 3
+      }
+     }
+    }
+   },
+   "staged 2": {
+    "keys": [
+     "staged1/zarr.json",
+     "staged2/zarr.json",
+     "zarr.json"
+    ],
+    "nodes": {
+     "/": {
+      "type": "group",
+      "zarr_json": {
+       "node_type": "group",
+       "zarr_format": 3
+      }
+     },
+     "/staged1": {
+      "type": "group",
+      "zarr_json": {
+       "node_type": "group",
+       "zarr_format": 3
+      }
+     },
+     "/staged2": {
+      "type": "group",
+      "zarr_json": {
+       "node_type": "group",
+       "zarr_format": 3
+      }
+     }
+    }
+   }
+  },
+  "splitting": null,
+  "status": "online",
+  "tags": {},
+  "updates": [
+   [
+    "NewCommit",
+    "main",
+    "after",
+    null
+   ],
+   [
+    "BranchReset",
+    "scratch",
+    null,
+    "staged 2"
+   ],
+   [
+    "NewCommit",
+    "main",
+    "newer on main",
+    null
+   ],
+   [
+    "NewCommit",
+    "scratch",
+    "staged 2",
+    null
+   ],
+   [
+    "BranchReset",
+    "main",
+    null,
+    "c1"
+   ],
+   [
+    "NewCommit",
+    "scratch",
+    "staged 1",
+    null
+   ],
+   [
+    "BranchCreated",
+    "scratch",
+    null,
+    null
+   ],
+   [
+    "NewCommit",
+    "main",
+    "c1",
+    null
+   ],
+   [
+    "RepoInitialized",
+    null,
+    null,
+    null
+   ]
+  ]
+ },
+ "outcomes": [
+  "ok",
+  "ok",
+  "ok",
+  "ok",
+  "ok",
+  "ok",
+  "ok",
+  "ok",
+  "ok",
+  "ok",
+  "ok",
+  "ok",
+  "ok",
+  "ok",
+  "error:conflict",
+  "error:conflict",
+  "error:conflict",
+  "error:not_found",
+  "error:not_found",
+  "ok",
+  "ok",
+  "ok",
+  "ok"
+ ]
+}

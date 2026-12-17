@@ -4,8 +4,9 @@ consistency tests (internal/conformance/writer_consistency_test.go).
 A scenario (testdata/writer/scenarios.json) is a list of steps: open a
 writable session, create groups and arrays, write regions, delete chunks and
 nodes, rewrite zarr.json, set virtual refs, commit (optionally rebasing),
-create, reset or delete branches and tags, change the manifest splitting
-rules (save_config) and rewrite manifests. The Go test runs the same steps
+create, reset (with "from": only a branch still at that snapshot) or
+delete branches and tags, change the manifest splitting rules
+(save_config) and rewrite manifests. The Go test runs the same steps
 with the Go writer. Both runs are reduced to a canonical description that
 leaves out what legitimately differs between writers (object ids, timestamps,
 compressed bytes), and must match.
@@ -348,7 +349,8 @@ class Runner:
         if op == "create_branch":
             return repo.create_branch(step["name"], self.snapshot(step["at"]))
         if op == "reset_branch":
-            return repo.reset_branch(step["name"], self.snapshot(step["at"]))
+            from_id = self.snapshot(step["from"]) if "from" in step else None
+            return repo.reset_branch(step["name"], self.snapshot(step["at"]), from_snapshot_id=from_id)
         if op == "delete_branch":
             return repo.delete_branch(step["name"])
         if op == "create_tag":

@@ -50,8 +50,10 @@ var (
 // timestamps and the object store's clock.
 const maxClockSkew = 10 * time.Minute
 
-// ConflictError reports that a commit could not be applied: the branch moved
-// since the session started (and rebasing was off or impossible).
+// ConflictError reports that a branch was not where a write expected it: a
+// commit could not be applied because the branch moved since the session
+// started (and rebasing was off or impossible), or ResetBranchFrom found
+// the branch at another snapshot than the one it was given.
 type ConflictError struct {
 	Branch           string
 	Expected, Actual SnapshotID
@@ -59,7 +61,7 @@ type ConflictError struct {
 }
 
 func (e *ConflictError) Error() string {
-	msg := fmt.Sprintf("icechunk: conflict committing to branch %s: expected tip %s, found %s", e.Branch, e.Expected, e.Actual)
+	msg := fmt.Sprintf("icechunk: conflict updating branch %s: expected tip %s, found %s", e.Branch, e.Expected, e.Actual)
 	if e.Reason != "" {
 		msg += ": " + e.Reason
 	}
@@ -1226,8 +1228,27 @@ func (r *Repository) CreateBranch(ctx context.Context, name string, id SnapshotI
 	})
 }
 
-// ResetBranch points an existing branch at snapshot id.
+// ResetBranch points an existing branch at snapshot id, wherever the branch
+// is, so a commit made on it since the caller last read it leaves its
+// history. ResetBranchFrom resets only a branch that has not moved.
 func (r *Repository) ResetBranch(ctx context.Context, name string, id SnapshotID) error {
+	return r.resetBranch(ctx, name, id, nil)
+}
+
+// ResetBranchFrom is ResetBranch, made only if the branch is at snapshot
+// from, as upstream's reset_branch(branch, snapshot_id, from_snapshot_id).
+// If the branch is elsewhere, it fails with a *ConflictError (errors.Is
+// ErrConflict) whose Expected is from and Actual is the branch's snapshot,
+// and leaves the branch and the repo info file as they were. The branch is
+// checked in the repo info file that the reset replaces, so a commit that
+// lands while it runs is never dropped.
+func (r *Repository) ResetBranchFrom(ctx context.Context, name string, id, from SnapshotID) error {
+	return r.resetBranch(ctx, name, id, &from)
+}
+
+// resetBranch checks, as upstream, the feature flag, then that the branch
+// exists, then where it is (if from is set), then that id exists.
+func (r *Repository) resetBranch(ctx context.Context, name string, id SnapshotID, from *SnapshotID) error {
 	return r.refUpdate(ctx, func(doc *repoDoc) (docUpdate, error) {
 		if err := doc.featureFlags().require(requiredFlag{featureResetBranch, "branch reset"}); err != nil {
 			return docUpdate{}, err
@@ -1235,6 +1256,9 @@ func (r *Repository) ResetBranch(ctx context.Context, name string, id SnapshotID
 		prev, exists := doc.branches[name]
 		if !exists {
 			return docUpdate{}, fmt.Errorf("%w: branch %s", ErrRefNotFound, name)
+		}
+		if from != nil && prev != *from {
+			return docUpdate{}, &ConflictError{Branch: name, Expected: *from, Actual: prev}
 		}
 		if err := checkSnapshot(doc, id); err != nil {
 			return docUpdate{}, err
