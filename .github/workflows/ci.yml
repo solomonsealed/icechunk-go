@@ -35,6 +35,9 @@ jobs:
       # (internal/conformance). The decoder comparisons of the root package
       # take minutes under -race, near the default 10m timeout.
       - run: go test -race -timeout 30m ./...
+      # Each benchmark once, so that they keep working; their numbers are
+      # recorded by hand (internal/bench/doc.go).
+      - run: go test -run '^$' -bench . -benchtime 1x ./internal/bench
       # Under Node, as Cloudflare Workers run them: the R2 and S3 writes of
       # cfworker, and every fixture read through compress's generic code
       # rather than its assembly.

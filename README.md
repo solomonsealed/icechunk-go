@@ -586,6 +586,13 @@ open an issue, which is worth doing for anything long-lived.
   icechunk-python read every Go-written repository, transaction logs and
   the whole ops log included, and interleaves the Go library, the HTTP
   endpoints and icechunk-python on one repository, session by session.
+- Benchmarks: `internal/bench` measures the main workloads (opening a
+  repository as history and tags grow, small reads from large shards cold
+  and warm, a one-chunk commit under several manifest split sizes, the
+  first 100 of a million chunk references, concurrent commits, region
+  reads), with the requests, bytes and allocations of each. Its package
+  documentation says how to run and record them and compare two records
+  with `benchstat`.
 
 ```sh
 go test ./...
@@ -605,9 +612,10 @@ python testdata/check_s3_objects.py http://localhost:5555 icechunk-check
 ```
 
 [CI](.github/workflows/ci.yml) runs on every push and pull request. It runs
-`go vet`, `gofmt`, `go mod tidy -diff` and `go test -race ./...` on Linux and
-macOS, then the `cfworker` and `internal/conformance` tests under Node (as
-Workers run them), and the `js/wasm` and Windows builds. A separate job
+`go vet`, `gofmt`, `go mod tidy -diff`, `go test -race ./...` and each
+benchmark once on Linux and macOS, then the `cfworker` and
+`internal/conformance` tests under Node (as Workers run them), and the
+`js/wasm` and Windows builds. A separate job
 compares with a live icechunk-python, with `ICECHUNK_STRICT=1`: `TestPython*`,
 `TestWriterScenariosLive`, the Go-writer checks and the S3 check against
 `moto_server`. Regenerating fixtures, re-recording, `check_http.py` and R2
