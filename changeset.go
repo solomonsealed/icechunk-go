@@ -404,9 +404,11 @@ func (s *Session) CreateGroup(ctx context.Context, path string, attributes map[s
 // CreateNode creates the array or group that zarrJSON describes at path,
 // with any missing parent groups, as zarr-python creates nodes. It fails
 // with ErrAlreadyExists if a node is at path, or if a parent is an array.
-// Two creates of one path are not atomic: each checks that the path is
-// free, then writes. SetMetadata writes a zarr.json whatever the path
-// holds, and creates no parents.
+// A parent is created only where the path is still free, in one step, so
+// that a parent created at the same time is kept, as zarr-python keeps
+// it. Two creates of path itself are not atomic: each checks that the
+// path is free, then writes. SetMetadata writes a zarr.json whatever the
+// path holds, and creates no parents.
 func (s *Session) CreateNode(ctx context.Context, path string, zarrJSON []byte) error {
 	if _, _, err := parseNodeMetadata(zarrJSON); err != nil {
 		return err
@@ -416,28 +418,37 @@ func (s *Session) CreateNode(ctx context.Context, path string, zarrJSON []byte) 
 	} else if !errors.Is(err, ErrNodeNotFound) {
 		return err
 	}
-	if err := s.ensureParents(ctx, path); err != nil {
+	if err := s.ensureParents(path); err != nil {
 		return err
 	}
 	return s.SetMetadata(ctx, path, zarrJSON)
 }
 
-// ensureParents creates the missing ancestor groups of path.
-func (s *Session) ensureParents(ctx context.Context, path string) error {
-	path, err := normalizePath(path)
-	if err != nil || path == "/" {
+// ensureParents creates the missing ancestor groups of path, as empty
+// groups. They are looked up and created under one lock, as zarr-python
+// creates parents with set_if_not_exists, which icechunk-python's store
+// makes atomic within a session: a parent created meanwhile is kept, not
+// replaced.
+func (s *Session) ensureParents(path string) error {
+	if _, err := s.writable(); err != nil {
 		return err
 	}
-	parts := strings.Split(strings.TrimPrefix(path, "/"), "/")
-	for i := 0; i < len(parts); i++ {
-		parent := "/" + strings.Join(parts[:i], "/")
-		n, err := s.node(parent)
+	path, err := normalizePath(path)
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.cs == nil {
+		return ErrReadOnlySession // committed meanwhile
+	}
+	for _, parent := range ancestors(path) {
+		n, err := s.nodeLocked(parent)
 		switch {
 		case errors.Is(err, ErrNodeNotFound):
+			s.gen++
 			doc := []byte(`{"zarr_format":3,"node_type":"group","attributes":{}}`)
-			if err := s.SetMetadata(ctx, parent, doc); err != nil {
-				return err
-			}
+			s.cs.newNodes[parent] = &Node{ID: randomNodeID(), Path: parent, Type: GroupNode, ZarrMetadata: doc}
 		case err != nil:
 			return err
 		case n.Type != GroupNode:
