@@ -17,6 +17,8 @@
 // AtTag, AtSnapshot). Writes go through Repository.WritableSession on a
 // branch, whose reads include its uncommitted changes. Session.Commit
 // publishes all of a session's changes in one snapshot, or none of them.
+// Repository.Transaction opens a writable session, calls a function with it
+// and commits it unless the function fails.
 // When another writer moved the branch first, the commit fails with
 // ErrConflict, unless CommitOptions.Rebase applies the changes on top of
 // the other commit when they do not touch the same nodes or chunks.

@@ -459,6 +459,33 @@ func (s *Session) Commit(ctx context.Context, message string, opts *CommitOption
 	return s.commit(ctx, message, opts, false)
 }
 
+// Transaction opens a writable session on branch, calls fn with it, and
+// commits the session with message and opts if fn returns nil, as
+// upstream's Repository.transaction. It returns the new snapshot's id.
+//
+// fn is called once. If it fails, nothing is committed and its error is
+// returned as is. Commit's errors are returned as they are too, such as
+// ErrNoChanges if fn changed nothing and opts does not allow an empty
+// commit, or a *ConflictError if another commit moved the branch first.
+// fn is never called again on a conflict, since that would repeat whatever
+// else it does: with opts.Rebase, the commit re-applies the session's
+// changes on the new tip instead, as upstream's rebase_with does.
+//
+// The chunks fn writes are uploaded as it writes them. If fn fails or the
+// commit is refused, they stay in storage, unreferenced, and the branch
+// does not move; upstream's garbage collection removes them. fn must not
+// keep the session.
+func (r *Repository) Transaction(ctx context.Context, branch, message string, fn func(s *Session) error, opts *CommitOptions) (SnapshotID, error) {
+	s, err := r.WritableSession(ctx, branch)
+	if err != nil {
+		return SnapshotID{}, err
+	}
+	if err := fn(s); err != nil {
+		return SnapshotID{}, err
+	}
+	return s.Commit(ctx, message, opts)
+}
+
 // commit is Commit. With rewrite, it is upstream's manifest rewrite: every
 // array's manifests are written anew, split by the session's rules.
 func (s *Session) commit(ctx context.Context, message string, opts *CommitOptions, rewrite bool) (SnapshotID, error) {

@@ -3,6 +3,7 @@ package icechunk_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"math"
@@ -90,6 +91,46 @@ func weatherStorage(ctx context.Context) storage.Storage {
 		log.Fatal(err)
 	}
 	return st
+}
+
+// Writing in a transaction: the function's writes are committed if it
+// returns nil, and nothing is committed otherwise.
+func ExampleRepository_Transaction() {
+	ctx := context.Background()
+	repo, err := icechunk.Create(ctx, storage.NewMemory(nil), nil)
+	if err != nil {
+		log.Fatal(err)
+	}
+	_, err = repo.Transaction(ctx, "main", "add temperature", func(s *icechunk.Session) error {
+		temp, err := icezarr.CreateArray(ctx, s, "temperature", zarr.ArraySpec{
+			Shape: []uint64{3}, ChunkShape: []uint64{3}, DataType: "float32", FillValue: math.NaN(),
+		}, nil)
+		if err != nil {
+			return err
+		}
+		values, err := zarr.FromSlice([]uint64{3}, []float32{11, 12, 13})
+		if err != nil {
+			return err
+		}
+		return temp.Write(ctx, []uint64{0}, values)
+	}, nil)
+	if err != nil {
+		log.Fatal(err)
+	}
+	_, err = repo.Transaction(ctx, "main", "add humidity", func(s *icechunk.Session) error {
+		return errors.New("no humidity today")
+	}, nil)
+	fmt.Println(err)
+	for info, err := range repo.Ancestry(ctx, icechunk.AtBranch("main")) {
+		if err != nil {
+			log.Fatal(err)
+		}
+		fmt.Println(info.Message)
+	}
+	// Output:
+	// no humidity today
+	// add temperature
+	// Repository initialized
 }
 
 // Session.Store is a Zarr v3 key/value view of the session, with
