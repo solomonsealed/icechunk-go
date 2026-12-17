@@ -133,13 +133,14 @@ and either can append to a repository the other wrote.
   Arrays come from [zarr-go](https://github.com/solomonsealed/zarr-go): every
   zarr-python data type and codec (plus the zarr-extensions types such as
   bfloat16 and float8), sharding with partial reads and writes, regular and
-  rectilinear grids, and NumPy-style selections (`Array.Get`,
-  `GetCoordinates`, `GetMask`, `GetBlocks` and their `Set` counterparts).
-  `zarr.RegisterCodec` adds codecs. Metadata older zarr-python releases
-  stored is read as zarr-python 3.4.2 reads it (chunk sizes of 0 as 1, float
-  rectilinear edges as integers), and a repair that moves chunks is stored
-  before the first chunk write, as zarr-python does through upstream's
-  store.
+  rectilinear grids, NumPy-style selections (`Array.Get`,
+  `GetCoordinates`, `GetMask`, `GetBlocks` and their `Set` counterparts),
+  and regions read into and written from Go slices (`zarr.ReadInto`,
+  `ReadSlice`, `WriteFrom`). `zarr.RegisterCodec` adds codecs. Metadata
+  older zarr-python releases stored is read as zarr-python 3.4.2 reads it
+  (chunk sizes of 0 as 1, float rectilinear edges as integers), and a
+  repair that moves chunks is stored before the first chunk write, as
+  zarr-python does through upstream's store.
 - **Storage backends**: local files and memory (`storage`); plain HTTP(S) and
   S3-compatible APIs with SigV4 for AWS, R2, MinIO, GCS interop and Tigris
   (`storage/httpstore`); R2 bindings and the Workers `fetch` API
