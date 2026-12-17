@@ -317,6 +317,33 @@ func TestReadOnlySession(t *testing.T) {
 	}
 }
 
+// The store writes a key only where it has no value, as zarr-python's
+// stores do with set_if_not_exists, and refuses to in a read-only session
+// as Set does.
+func TestStoreSetIfNotExists(t *testing.T) {
+	ctx := context.Background()
+	repo, w := newRepo(t)
+	st := icezarr.NewStore(w)
+	for _, title := range []string{"first", "second"} {
+		doc := []byte(`{"zarr_format":3,"node_type":"group","attributes":{"title":"` + title + `"}}`)
+		if err := st.SetIfNotExists(ctx, "g/zarr.json", doc); err != nil {
+			t.Fatal(err)
+		}
+	}
+	g, err := zarr.OpenGroup(ctx, st, "g", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if title := g.Attributes()["title"]; title != "first" {
+		t.Errorf("title %v, want the first", title)
+	}
+	commit(t, w)
+	err = icezarr.NewStore(readonly(t, repo)).SetIfNotExists(ctx, "h/zarr.json", []byte(`{"zarr_format":3,"node_type":"group"}`))
+	if !errors.Is(err, zarr.ErrReadOnly) || !errors.Is(err, icechunk.ErrReadOnlySession) {
+		t.Errorf("SetIfNotExists in a read-only session: %v", err)
+	}
+}
+
 // Keys Icechunk cannot hold: writing them fails with ErrInvalidKey,
 // reading or deleting them finds nothing. An array whose chunk keys use
 // another encoding can be created, as upstream allows, but not written.
