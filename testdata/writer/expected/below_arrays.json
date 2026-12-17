@@ -1,0 +1,1589 @@
+{
+ "_meta": {
+  "icechunk": "2.4.2",
+  "numpy": "2.5.5",
+  "zarr": "3.4.2"
+ },
+ "canonical": {
+  "ancestry": {
+   "branch:main": [
+    "nodes below a root array",
+    "below a group it replaced with an array, rebased",
+    "below its own new array, rebased",
+    "unrelated",
+    "a node below a new array",
+    "nodes below an array",
+    "array",
+    "Repository initialized"
+   ]
+  },
+  "branches": {
+   "main": "nodes below a root array"
+  },
+  "commits": {
+   "Repository initialized": {
+    "metadata": {
+     "__icechunk": {
+      "is_root": true
+     }
+    },
+    "parent": null
+   },
+   "a node below a new array": {
+    "metadata": {},
+    "parent": "nodes below an array"
+   },
+   "array": {
+    "metadata": {},
+    "parent": "Repository initialized"
+   },
+   "below a group it replaced with an array, rebased": {
+    "metadata": {
+     "__icechunk": {
+      "rebase_attempts": 1
+     }
+    },
+    "parent": "below its own new array, rebased"
+   },
+   "below its own new array, rebased": {
+    "metadata": {
+     "__icechunk": {
+      "rebase_attempts": 1
+     }
+    },
+    "parent": "unrelated"
+   },
+   "nodes below a root array": {
+    "metadata": {},
+    "parent": "below a group it replaced with an array, rebased"
+   },
+   "nodes below an array": {
+    "metadata": {},
+    "parent": "array"
+   },
+   "unrelated": {
+    "metadata": {},
+    "parent": "a node below a new array"
+   }
+  },
+  "config": null,
+  "deleted_tags": [],
+  "diffs": {
+   "a node below a new array": {
+    "deleted_arrays": [],
+    "deleted_groups": [],
+    "new_arrays": [
+     "/b"
+    ],
+    "new_groups": [
+     "/b/x"
+    ],
+    "updated_arrays": [],
+    "updated_chunks": {},
+    "updated_groups": []
+   },
+   "array": {
+    "deleted_arrays": [],
+    "deleted_groups": [],
+    "new_arrays": [
+     "/a"
+    ],
+    "new_groups": [
+     "/",
+     "/g"
+    ],
+    "updated_arrays": [],
+    "updated_chunks": {
+     "/a": [
+      [
+       0
+      ],
+      [
+       1
+      ]
+     ]
+    },
+    "updated_groups": []
+   },
+   "below a group it replaced with an array, rebased": {
+    "deleted_arrays": [],
+    "deleted_groups": [
+     "/g"
+    ],
+    "new_arrays": [
+     "/g"
+    ],
+    "new_groups": [
+     "/g/x"
+    ],
+    "updated_arrays": [],
+    "updated_chunks": {},
+    "updated_groups": []
+   },
+   "below its own new array, rebased": {
+    "deleted_arrays": [],
+    "deleted_groups": [],
+    "new_arrays": [
+     "/n"
+    ],
+    "new_groups": [
+     "/n/x"
+    ],
+    "updated_arrays": [],
+    "updated_chunks": {},
+    "updated_groups": []
+   },
+   "nodes below a root array": {
+    "deleted_arrays": [
+     "/a",
+     "/a/y",
+     "/b",
+     "/g",
+     "/n"
+    ],
+    "deleted_groups": [
+     "/",
+     "/a/c",
+     "/a/x",
+     "/a/x/deep/er",
+     "/b/x",
+     "/g/x",
+     "/n/x",
+     "/u"
+    ],
+    "new_arrays": [
+     "/"
+    ],
+    "new_groups": [
+     "/c",
+     "/x"
+    ],
+    "updated_arrays": [],
+    "updated_chunks": {},
+    "updated_groups": []
+   },
+   "nodes below an array": {
+    "deleted_arrays": [],
+    "deleted_groups": [],
+    "new_arrays": [
+     "/a/y"
+    ],
+    "new_groups": [
+     "/a/c",
+     "/a/x",
+     "/a/x/deep/er"
+    ],
+    "updated_arrays": [],
+    "updated_chunks": {
+     "/a": [
+      [
+       0
+      ]
+     ],
+     "/a/y": [
+      [
+       0
+      ]
+     ]
+    },
+    "updated_groups": []
+   },
+   "unrelated": {
+    "deleted_arrays": [],
+    "deleted_groups": [],
+    "new_arrays": [],
+    "new_groups": [
+     "/u"
+    ],
+    "updated_arrays": [],
+    "updated_chunks": {},
+    "updated_groups": []
+   }
+  },
+  "feature_flags": {
+   "disabled": [],
+   "enabled": []
+  },
+  "ops_log": [
+   [
+    "NewCommit",
+    "main",
+    "nodes below a root array",
+    null
+   ],
+   [
+    "NewCommit",
+    "main",
+    "below a group it replaced with an array, rebased",
+    null
+   ],
+   [
+    "NewCommit",
+    "main",
+    "below its own new array, rebased",
+    null
+   ],
+   [
+    "NewCommit",
+    "main",
+    "unrelated",
+    null
+   ],
+   [
+    "NewCommit",
+    "main",
+    "a node below a new array",
+    null
+   ],
+   [
+    "NewCommit",
+    "main",
+    "nodes below an array",
+    null
+   ],
+   [
+    "NewCommit",
+    "main",
+    "array",
+    null
+   ],
+   [
+    "RepoInitialized",
+    null,
+    null,
+    null
+   ]
+  ],
+  "snapshots": {
+   "Repository initialized": {
+    "keys": [],
+    "nodes": {}
+   },
+   "a node below a new array": {
+    "keys": [
+     "a/c/0",
+     "a/c/1",
+     "a/c/zarr.json",
+     "a/x/deep/er/zarr.json",
+     "a/x/zarr.json",
+     "a/y/c/0",
+     "a/y/zarr.json",
+     "a/zarr.json",
+     "b/x/zarr.json",
+     "b/zarr.json",
+     "g/zarr.json",
+     "zarr.json"
+    ],
+    "nodes": {
+     "/": {
+      "type": "group",
+      "zarr_json": {
+       "node_type": "group",
+       "zarr_format": 3
+      }
+     },
+     "/a": {
+      "chunks": {
+       "0": "inline:6bb4c6974d2bbccb",
+       "1": "inline:4cc02287f99e410e"
+      },
+      "manifest_extents": [
+       [
+        [
+         0,
+         2
+        ]
+       ]
+      ],
+      "manifests_kept": 1,
+      "type": "array",
+      "values": "b0a6529933df2f01",
+      "zarr_json": {
+       "chunk_grid": {
+        "configuration": {
+         "chunk_shape": [
+          2
+         ]
+        },
+        "name": "regular"
+       },
+       "chunk_key_encoding": {
+        "configuration": {
+         "separator": "/"
+        },
+        "name": "default"
+       },
+       "codecs": [
+        {
+         "configuration": {
+          "endian": "little"
+         },
+         "name": "bytes"
+        }
+       ],
+       "data_type": "int16",
+       "fill_value": 0,
+       "node_type": "array",
+       "shape": [
+        4
+       ],
+       "zarr_format": 3
+      }
+     },
+     "/a/c": {
+      "type": "group",
+      "zarr_json": {
+       "node_type": "group",
+       "zarr_format": 3
+      }
+     },
+     "/a/x": {
+      "type": "group",
+      "zarr_json": {
+       "attributes": {
+        "k": 1
+       },
+       "node_type": "group",
+       "zarr_format": 3
+      }
+     },
+     "/a/x/deep/er": {
+      "type": "group",
+      "zarr_json": {
+       "node_type": "group",
+       "zarr_format": 3
+      }
+     },
+     "/a/y": {
+      "chunks": {
+       "0": "inline:58691fae609bc279"
+      },
+      "manifest_extents": [
+       [
+        [
+         0,
+         1
+        ]
+       ]
+      ],
+      "manifests_kept": 1,
+      "type": "array",
+      "values": "58691fae609bc279",
+      "zarr_json": {
+       "chunk_grid": {
+        "configuration": {
+         "chunk_shape": [
+          2
+         ]
+        },
+        "name": "regular"
+       },
+       "chunk_key_encoding": {
+        "configuration": {
+         "separator": "/"
+        },
+        "name": "default"
+       },
+       "codecs": [
+        {
+         "name": "bytes"
+        }
+       ],
+       "data_type": "uint8",
+       "fill_value": 0,
+       "node_type": "array",
+       "shape": [
+        2
+       ],
+       "zarr_format": 3
+      }
+     },
+     "/b": {
+      "chunks": {},
+      "manifest_extents": [],
+      "manifests_kept": 0,
+      "type": "array",
+      "values": "96a296d224f285c6",
+      "zarr_json": {
+       "chunk_grid": {
+        "configuration": {
+         "chunk_shape": [
+          2
+         ]
+        },
+        "name": "regular"
+       },
+       "chunk_key_encoding": {
+        "configuration": {
+         "separator": "/"
+        },
+        "name": "default"
+       },
+       "codecs": [
+        {
+         "name": "bytes"
+        },
+        {
+         "configuration": {
+          "checksum": false,
+          "level": 0
+         },
+         "name": "zstd"
+        }
+       ],
+       "data_type": "int8",
+       "fill_value": 0,
+       "node_type": "array",
+       "shape": [
+        2
+       ],
+       "zarr_format": 3
+      }
+     },
+     "/b/x": {
+      "type": "group",
+      "zarr_json": {
+       "node_type": "group",
+       "zarr_format": 3
+      }
+     },
+     "/g": {
+      "type": "group",
+      "zarr_json": {
+       "node_type": "group",
+       "zarr_format": 3
+      }
+     }
+    }
+   },
+   "array": {
+    "keys": [
+     "a/c/0",
+     "a/c/1",
+     "a/zarr.json",
+     "g/zarr.json",
+     "zarr.json"
+    ],
+    "nodes": {
+     "/": {
+      "type": "group",
+      "zarr_json": {
+       "node_type": "group",
+       "zarr_format": 3
+      }
+     },
+     "/a": {
+      "chunks": {
+       "0": "inline:c7ba8965194778a5",
+       "1": "inline:4cc02287f99e410e"
+      },
+      "manifest_extents": [
+       [
+        [
+         0,
+         2
+        ]
+       ]
+      ],
+      "manifests_kept": 0,
+      "type": "array",
+      "values": "a37095fa661b70c6",
+      "zarr_json": {
+       "chunk_grid": {
+        "configuration": {
+         "chunk_shape": [
+          2
+         ]
+        },
+        "name": "regular"
+       },
+       "chunk_key_encoding": {
+        "configuration": {
+         "separator": "/"
+        },
+        "name": "default"
+       },
+       "codecs": [
+        {
+         "configuration": {
+          "endian": "little"
+         },
+         "name": "bytes"
+        }
+       ],
+       "data_type": "int16",
+       "fill_value": 0,
+       "node_type": "array",
+       "shape": [
+        4
+       ],
+       "zarr_format": 3
+      }
+     },
+     "/g": {
+      "type": "group",
+      "zarr_json": {
+       "node_type": "group",
+       "zarr_format": 3
+      }
+     }
+    }
+   },
+   "below a group it replaced with an array, rebased": {
+    "keys": [
+     "a/c/0",
+     "a/c/1",
+     "a/c/zarr.json",
+     "a/x/deep/er/zarr.json",
+     "a/x/zarr.json",
+     "a/y/c/0",
+     "a/y/zarr.json",
+     "a/zarr.json",
+     "b/x/zarr.json",
+     "b/zarr.json",
+     "g/x/zarr.json",
+     "g/zarr.json",
+     "n/x/zarr.json",
+     "n/zarr.json",
+     "u/zarr.json",
+     "zarr.json"
+    ],
+    "nodes": {
+     "/": {
+      "type": "group",
+      "zarr_json": {
+       "node_type": "group",
+       "zarr_format": 3
+      }
+     },
+     "/a": {
+      "chunks": {
+       "0": "inline:6bb4c6974d2bbccb",
+       "1": "inline:4cc02287f99e410e"
+      },
+      "manifest_extents": [
+       [
+        [
+         0,
+         2
+        ]
+       ]
+      ],
+      "manifests_kept": 1,
+      "type": "array",
+      "values": "b0a6529933df2f01",
+      "zarr_json": {
+       "chunk_grid": {
+        "configuration": {
+         "chunk_shape": [
+          2
+         ]
+        },
+        "name": "regular"
+       },
+       "chunk_key_encoding": {
+        "configuration": {
+         "separator": "/"
+        },
+        "name": "default"
+       },
+       "codecs": [
+        {
+         "configuration": {
+          "endian": "little"
+         },
+         "name": "bytes"
+        }
+       ],
+       "data_type": "int16",
+       "fill_value": 0,
+       "node_type": "array",
+       "shape": [
+        4
+       ],
+       "zarr_format": 3
+      }
+     },
+     "/a/c": {
+      "type": "group",
+      "zarr_json": {
+       "node_type": "group",
+       "zarr_format": 3
+      }
+     },
+     "/a/x": {
+      "type": "group",
+      "zarr_json": {
+       "attributes": {
+        "k": 1
+       },
+       "node_type": "group",
+       "zarr_format": 3
+      }
+     },
+     "/a/x/deep/er": {
+      "type": "group",
+      "zarr_json": {
+       "node_type": "group",
+       "zarr_format": 3
+      }
+     },
+     "/a/y": {
+      "chunks": {
+       "0": "inline:58691fae609bc279"
+      },
+      "manifest_extents": [
+       [
+        [
+         0,
+         1
+        ]
+       ]
+      ],
+      "manifests_kept": 1,
+      "type": "array",
+      "values": "58691fae609bc279",
+      "zarr_json": {
+       "chunk_grid": {
+        "configuration": {
+         "chunk_shape": [
+          2
+         ]
+        },
+        "name": "regular"
+       },
+       "chunk_key_encoding": {
+        "configuration": {
+         "separator": "/"
+        },
+        "name": "default"
+       },
+       "codecs": [
+        {
+         "name": "bytes"
+        }
+       ],
+       "data_type": "uint8",
+       "fill_value": 0,
+       "node_type": "array",
+       "shape": [
+        2
+       ],
+       "zarr_format": 3
+      }
+     },
+     "/b": {
+      "chunks": {},
+      "manifest_extents": [],
+      "manifests_kept": 0,
+      "type": "array",
+      "values": "96a296d224f285c6",
+      "zarr_json": {
+       "chunk_grid": {
+        "configuration": {
+         "chunk_shape": [
+          2
+         ]
+        },
+        "name": "regular"
+       },
+       "chunk_key_encoding": {
+        "configuration": {
+         "separator": "/"
+        },
+        "name": "default"
+       },
+       "codecs": [
+        {
+         "name": "bytes"
+        },
+        {
+         "configuration": {
+          "checksum": false,
+          "level": 0
+         },
+         "name": "zstd"
+        }
+       ],
+       "data_type": "int8",
+       "fill_value": 0,
+       "node_type": "array",
+       "shape": [
+        2
+       ],
+       "zarr_format": 3
+      }
+     },
+     "/b/x": {
+      "type": "group",
+      "zarr_json": {
+       "node_type": "group",
+       "zarr_format": 3
+      }
+     },
+     "/g": {
+      "chunks": {},
+      "manifest_extents": [],
+      "manifests_kept": 0,
+      "type": "array",
+      "values": "96a296d224f285c6",
+      "zarr_json": {
+       "chunk_grid": {
+        "configuration": {
+         "chunk_shape": [
+          2
+         ]
+        },
+        "name": "regular"
+       },
+       "chunk_key_encoding": {
+        "configuration": {
+         "separator": "/"
+        },
+        "name": "default"
+       },
+       "codecs": [
+        {
+         "name": "bytes"
+        }
+       ],
+       "data_type": "uint8",
+       "fill_value": 0,
+       "node_type": "array",
+       "shape": [
+        2
+       ],
+       "zarr_format": 3
+      }
+     },
+     "/g/x": {
+      "type": "group",
+      "zarr_json": {
+       "node_type": "group",
+       "zarr_format": 3
+      }
+     },
+     "/n": {
+      "chunks": {},
+      "manifest_extents": [],
+      "manifests_kept": 0,
+      "type": "array",
+      "values": "96a296d224f285c6",
+      "zarr_json": {
+       "chunk_grid": {
+        "configuration": {
+         "chunk_shape": [
+          2
+         ]
+        },
+        "name": "regular"
+       },
+       "chunk_key_encoding": {
+        "configuration": {
+         "separator": "/"
+        },
+        "name": "default"
+       },
+       "codecs": [
+        {
+         "name": "bytes"
+        },
+        {
+         "configuration": {
+          "checksum": false,
+          "level": 0
+         },
+         "name": "zstd"
+        }
+       ],
+       "data_type": "int8",
+       "fill_value": 0,
+       "node_type": "array",
+       "shape": [
+        2
+       ],
+       "zarr_format": 3
+      }
+     },
+     "/n/x": {
+      "type": "group",
+      "zarr_json": {
+       "node_type": "group",
+       "zarr_format": 3
+      }
+     },
+     "/u": {
+      "type": "group",
+      "zarr_json": {
+       "node_type": "group",
+       "zarr_format": 3
+      }
+     }
+    }
+   },
+   "below its own new array, rebased": {
+    "keys": [
+     "a/c/0",
+     "a/c/1",
+     "a/c/zarr.json",
+     "a/x/deep/er/zarr.json",
+     "a/x/zarr.json",
+     "a/y/c/0",
+     "a/y/zarr.json",
+     "a/zarr.json",
+     "b/x/zarr.json",
+     "b/zarr.json",
+     "g/zarr.json",
+     "n/x/zarr.json",
+     "n/zarr.json",
+     "u/zarr.json",
+     "zarr.json"
+    ],
+    "nodes": {
+     "/": {
+      "type": "group",
+      "zarr_json": {
+       "node_type": "group",
+       "zarr_format": 3
+      }
+     },
+     "/a": {
+      "chunks": {
+       "0": "inline:6bb4c6974d2bbccb",
+       "1": "inline:4cc02287f99e410e"
+      },
+      "manifest_extents": [
+       [
+        [
+         0,
+         2
+        ]
+       ]
+      ],
+      "manifests_kept": 1,
+      "type": "array",
+      "values": "b0a6529933df2f01",
+      "zarr_json": {
+       "chunk_grid": {
+        "configuration": {
+         "chunk_shape": [
+          2
+         ]
+        },
+        "name": "regular"
+       },
+       "chunk_key_encoding": {
+        "configuration": {
+         "separator": "/"
+        },
+        "name": "default"
+       },
+       "codecs": [
+        {
+         "configuration": {
+          "endian": "little"
+         },
+         "name": "bytes"
+        }
+       ],
+       "data_type": "int16",
+       "fill_value": 0,
+       "node_type": "array",
+       "shape": [
+        4
+       ],
+       "zarr_format": 3
+      }
+     },
+     "/a/c": {
+      "type": "group",
+      "zarr_json": {
+       "node_type": "group",
+       "zarr_format": 3
+      }
+     },
+     "/a/x": {
+      "type": "group",
+      "zarr_json": {
+       "attributes": {
+        "k": 1
+       },
+       "node_type": "group",
+       "zarr_format": 3
+      }
+     },
+     "/a/x/deep/er": {
+      "type": "group",
+      "zarr_json": {
+       "node_type": "group",
+       "zarr_format": 3
+      }
+     },
+     "/a/y": {
+      "chunks": {
+       "0": "inline:58691fae609bc279"
+      },
+      "manifest_extents": [
+       [
+        [
+         0,
+         1
+        ]
+       ]
+      ],
+      "manifests_kept": 1,
+      "type": "array",
+      "values": "58691fae609bc279",
+      "zarr_json": {
+       "chunk_grid": {
+        "configuration": {
+         "chunk_shape": [
+          2
+         ]
+        },
+        "name": "regular"
+       },
+       "chunk_key_encoding": {
+        "configuration": {
+         "separator": "/"
+        },
+        "name": "default"
+       },
+       "codecs": [
+        {
+         "name": "bytes"
+        }
+       ],
+       "data_type": "uint8",
+       "fill_value": 0,
+       "node_type": "array",
+       "shape": [
+        2
+       ],
+       "zarr_format": 3
+      }
+     },
+     "/b": {
+      "chunks": {},
+      "manifest_extents": [],
+      "manifests_kept": 0,
+      "type": "array",
+      "values": "96a296d224f285c6",
+      "zarr_json": {
+       "chunk_grid": {
+        "configuration": {
+         "chunk_shape": [
+          2
+         ]
+        },
+        "name": "regular"
+       },
+       "chunk_key_encoding": {
+        "configuration": {
+         "separator": "/"
+        },
+        "name": "default"
+       },
+       "codecs": [
+        {
+         "name": "bytes"
+        },
+        {
+         "configuration": {
+          "checksum": false,
+          "level": 0
+         },
+         "name": "zstd"
+        }
+       ],
+       "data_type": "int8",
+       "fill_value": 0,
+       "node_type": "array",
+       "shape": [
+        2
+       ],
+       "zarr_format": 3
+      }
+     },
+     "/b/x": {
+      "type": "group",
+      "zarr_json": {
+       "node_type": "group",
+       "zarr_format": 3
+      }
+     },
+     "/g": {
+      "type": "group",
+      "zarr_json": {
+       "node_type": "group",
+       "zarr_format": 3
+      }
+     },
+     "/n": {
+      "chunks": {},
+      "manifest_extents": [],
+      "manifests_kept": 0,
+      "type": "array",
+      "values": "96a296d224f285c6",
+      "zarr_json": {
+       "chunk_grid": {
+        "configuration": {
+         "chunk_shape": [
+          2
+         ]
+        },
+        "name": "regular"
+       },
+       "chunk_key_encoding": {
+        "configuration": {
+         "separator": "/"
+        },
+        "name": "default"
+       },
+       "codecs": [
+        {
+         "name": "bytes"
+        },
+        {
+         "configuration": {
+          "checksum": false,
+          "level": 0
+         },
+         "name": "zstd"
+        }
+       ],
+       "data_type": "int8",
+       "fill_value": 0,
+       "node_type": "array",
+       "shape": [
+        2
+       ],
+       "zarr_format": 3
+      }
+     },
+     "/n/x": {
+      "type": "group",
+      "zarr_json": {
+       "node_type": "group",
+       "zarr_format": 3
+      }
+     },
+     "/u": {
+      "type": "group",
+      "zarr_json": {
+       "node_type": "group",
+       "zarr_format": 3
+      }
+     }
+    }
+   },
+   "nodes below a root array": {
+    "keys": [
+     "c/zarr.json",
+     "x/zarr.json",
+     "zarr.json"
+    ],
+    "nodes": {
+     "/": {
+      "chunks": {},
+      "manifest_extents": [],
+      "manifests_kept": 0,
+      "type": "array",
+      "values": "96a296d224f285c6",
+      "zarr_json": {
+       "chunk_grid": {
+        "configuration": {
+         "chunk_shape": [
+          2
+         ]
+        },
+        "name": "regular"
+       },
+       "chunk_key_encoding": {
+        "configuration": {
+         "separator": "/"
+        },
+        "name": "default"
+       },
+       "codecs": [
+        {
+         "name": "bytes"
+        }
+       ],
+       "data_type": "uint8",
+       "fill_value": 0,
+       "node_type": "array",
+       "shape": [
+        2
+       ],
+       "zarr_format": 3
+      }
+     },
+     "/c": {
+      "type": "group",
+      "zarr_json": {
+       "node_type": "group",
+       "zarr_format": 3
+      }
+     },
+     "/x": {
+      "type": "group",
+      "zarr_json": {
+       "node_type": "group",
+       "zarr_format": 3
+      }
+     }
+    }
+   },
+   "nodes below an array": {
+    "keys": [
+     "a/c/0",
+     "a/c/1",
+     "a/c/zarr.json",
+     "a/x/deep/er/zarr.json",
+     "a/x/zarr.json",
+     "a/y/c/0",
+     "a/y/zarr.json",
+     "a/zarr.json",
+     "g/zarr.json",
+     "zarr.json"
+    ],
+    "nodes": {
+     "/": {
+      "type": "group",
+      "zarr_json": {
+       "node_type": "group",
+       "zarr_format": 3
+      }
+     },
+     "/a": {
+      "chunks": {
+       "0": "inline:6bb4c6974d2bbccb",
+       "1": "inline:4cc02287f99e410e"
+      },
+      "manifest_extents": [
+       [
+        [
+         0,
+         2
+        ]
+       ]
+      ],
+      "manifests_kept": 0,
+      "type": "array",
+      "values": "b0a6529933df2f01",
+      "zarr_json": {
+       "chunk_grid": {
+        "configuration": {
+         "chunk_shape": [
+          2
+         ]
+        },
+        "name": "regular"
+       },
+       "chunk_key_encoding": {
+        "configuration": {
+         "separator": "/"
+        },
+        "name": "default"
+       },
+       "codecs": [
+        {
+         "configuration": {
+          "endian": "little"
+         },
+         "name": "bytes"
+        }
+       ],
+       "data_type": "int16",
+       "fill_value": 0,
+       "node_type": "array",
+       "shape": [
+        4
+       ],
+       "zarr_format": 3
+      }
+     },
+     "/a/c": {
+      "type": "group",
+      "zarr_json": {
+       "node_type": "group",
+       "zarr_format": 3
+      }
+     },
+     "/a/x": {
+      "type": "group",
+      "zarr_json": {
+       "attributes": {
+        "k": 1
+       },
+       "node_type": "group",
+       "zarr_format": 3
+      }
+     },
+     "/a/x/deep/er": {
+      "type": "group",
+      "zarr_json": {
+       "node_type": "group",
+       "zarr_format": 3
+      }
+     },
+     "/a/y": {
+      "chunks": {
+       "0": "inline:58691fae609bc279"
+      },
+      "manifest_extents": [
+       [
+        [
+         0,
+         1
+        ]
+       ]
+      ],
+      "manifests_kept": 0,
+      "type": "array",
+      "values": "58691fae609bc279",
+      "zarr_json": {
+       "chunk_grid": {
+        "configuration": {
+         "chunk_shape": [
+          2
+         ]
+        },
+        "name": "regular"
+       },
+       "chunk_key_encoding": {
+        "configuration": {
+         "separator": "/"
+        },
+        "name": "default"
+       },
+       "codecs": [
+        {
+         "name": "bytes"
+        }
+       ],
+       "data_type": "uint8",
+       "fill_value": 0,
+       "node_type": "array",
+       "shape": [
+        2
+       ],
+       "zarr_format": 3
+      }
+     },
+     "/g": {
+      "type": "group",
+      "zarr_json": {
+       "node_type": "group",
+       "zarr_format": 3
+      }
+     }
+    }
+   },
+   "unrelated": {
+    "keys": [
+     "a/c/0",
+     "a/c/1",
+     "a/c/zarr.json",
+     "a/x/deep/er/zarr.json",
+     "a/x/zarr.json",
+     "a/y/c/0",
+     "a/y/zarr.json",
+     "a/zarr.json",
+     "b/x/zarr.json",
+     "b/zarr.json",
+     "g/zarr.json",
+     "u/zarr.json",
+     "zarr.json"
+    ],
+    "nodes": {
+     "/": {
+      "type": "group",
+      "zarr_json": {
+       "node_type": "group",
+       "zarr_format": 3
+      }
+     },
+     "/a": {
+      "chunks": {
+       "0": "inline:6bb4c6974d2bbccb",
+       "1": "inline:4cc02287f99e410e"
+      },
+      "manifest_extents": [
+       [
+        [
+         0,
+         2
+        ]
+       ]
+      ],
+      "manifests_kept": 1,
+      "type": "array",
+      "values": "b0a6529933df2f01",
+      "zarr_json": {
+       "chunk_grid": {
+        "configuration": {
+         "chunk_shape": [
+          2
+         ]
+        },
+        "name": "regular"
+       },
+       "chunk_key_encoding": {
+        "configuration": {
+         "separator": "/"
+        },
+        "name": "default"
+       },
+       "codecs": [
+        {
+         "configuration": {
+          "endian": "little"
+         },
+         "name": "bytes"
+        }
+       ],
+       "data_type": "int16",
+       "fill_value": 0,
+       "node_type": "array",
+       "shape": [
+        4
+       ],
+       "zarr_format": 3
+      }
+     },
+     "/a/c": {
+      "type": "group",
+      "zarr_json": {
+       "node_type": "group",
+       "zarr_format": 3
+      }
+     },
+     "/a/x": {
+      "type": "group",
+      "zarr_json": {
+       "attributes": {
+        "k": 1
+       },
+       "node_type": "group",
+       "zarr_format": 3
+      }
+     },
+     "/a/x/deep/er": {
+      "type": "group",
+      "zarr_json": {
+       "node_type": "group",
+       "zarr_format": 3
+      }
+     },
+     "/a/y": {
+      "chunks": {
+       "0": "inline:58691fae609bc279"
+      },
+      "manifest_extents": [
+       [
+        [
+         0,
+         1
+        ]
+       ]
+      ],
+      "manifests_kept": 1,
+      "type": "array",
+      "values": "58691fae609bc279",
+      "zarr_json": {
+       "chunk_grid": {
+        "configuration": {
+         "chunk_shape": [
+          2
+         ]
+        },
+        "name": "regular"
+       },
+       "chunk_key_encoding": {
+        "configuration": {
+         "separator": "/"
+        },
+        "name": "default"
+       },
+       "codecs": [
+        {
+         "name": "bytes"
+        }
+       ],
+       "data_type": "uint8",
+       "fill_value": 0,
+       "node_type": "array",
+       "shape": [
+        2
+       ],
+       "zarr_format": 3
+      }
+     },
+     "/b": {
+      "chunks": {},
+      "manifest_extents": [],
+      "manifests_kept": 0,
+      "type": "array",
+      "values": "96a296d224f285c6",
+      "zarr_json": {
+       "chunk_grid": {
+        "configuration": {
+         "chunk_shape": [
+          2
+         ]
+        },
+        "name": "regular"
+       },
+       "chunk_key_encoding": {
+        "configuration": {
+         "separator": "/"
+        },
+        "name": "default"
+       },
+       "codecs": [
+        {
+         "name": "bytes"
+        },
+        {
+         "configuration": {
+          "checksum": false,
+          "level": 0
+         },
+         "name": "zstd"
+        }
+       ],
+       "data_type": "int8",
+       "fill_value": 0,
+       "node_type": "array",
+       "shape": [
+        2
+       ],
+       "zarr_format": 3
+      }
+     },
+     "/b/x": {
+      "type": "group",
+      "zarr_json": {
+       "node_type": "group",
+       "zarr_format": 3
+      }
+     },
+     "/g": {
+      "type": "group",
+      "zarr_json": {
+       "node_type": "group",
+       "zarr_format": 3
+      }
+     },
+     "/u": {
+      "type": "group",
+      "zarr_json": {
+       "node_type": "group",
+       "zarr_format": 3
+      }
+     }
+    }
+   }
+  },
+  "splitting": null,
+  "status": "online",
+  "tags": {},
+  "updates": [
+   [
+    "NewCommit",
+    "main",
+    "nodes below a root array",
+    null
+   ],
+   [
+    "NewCommit",
+    "main",
+    "below a group it replaced with an array, rebased",
+    null
+   ],
+   [
+    "NewCommit",
+    "main",
+    "below its own new array, rebased",
+    null
+   ],
+   [
+    "NewCommit",
+    "main",
+    "unrelated",
+    null
+   ],
+   [
+    "NewCommit",
+    "main",
+    "a node below a new array",
+    null
+   ],
+   [
+    "NewCommit",
+    "main",
+    "nodes below an array",
+    null
+   ],
+   [
+    "NewCommit",
+    "main",
+    "array",
+    null
+   ],
+   [
+    "RepoInitialized",
+    null,
+    null,
+    null
+   ]
+  ]
+ },
+ "outcomes": [
+  "ok",
+  "ok",
+  "ok",
+  "ok",
+  "ok",
+  "ok",
+  "ok",
+  "ok",
+  "ok",
+  "ok",
+  "ok",
+  "ok",
+  "ok",
+  "ok",
+  "ok",
+  "ok",
+  "ok",
+  "ok",
+  "ok",
+  "ok",
+  "ok",
+  "ok",
+  "ok",
+  "ok",
+  "ok",
+  "ok",
+  "ok",
+  "ok",
+  "ok",
+  "ok",
+  "ok",
+  "ok",
+  "ok",
+  "error:conflict",
+  "ok",
+  "error:conflict",
+  "ok",
+  "ok",
+  "ok",
+  "ok",
+  "ok",
+  "ok",
+  "ok"
+ ]
+}

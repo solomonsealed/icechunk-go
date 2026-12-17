@@ -539,7 +539,8 @@ open an issue, which is worth doing for anything long-lived.
   re-splitting, rewritten manifests), a read-only repository, repositories
   with each feature flag disabled (set by icechunk-python in the scenario's
   starting repository, `testdata/writer/initial`), tricky node names,
-  single-change commits for the HTTP write endpoints, and `zarr.json`
+  nodes written below arrays through the store, single-change commits
+  for the HTTP write endpoints, and `zarr.json`
   documents older zarr-python releases stored: the repairs zarr-python 3.4.2
   stores before writing, the chunk grids upstream refuses and the chunk key
   encodings it cannot address). `TestWriterScenarios` runs each

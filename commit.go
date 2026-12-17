@@ -670,19 +670,23 @@ func (s *Session) buildCommit(ctx context.Context, base *Snapshot, message strin
 	nodes = slices.AppendSeq(nodes, maps.Values(cs.newNodes))
 	sort.Slice(nodes, func(i, j int) bool { return nodes[i].Path < nodes[j].Path })
 
-	// New nodes need valid parents: no ancestor may be an array, and a parent
-	// group that existed when the session started must not have been deleted
-	// by a concurrent commit (upstream: NewNodeInInvalidGroup).
+	// New nodes need valid parents when rebasing. As upstream's
+	// NewNodeInInvalidGroup, no ancestor may be an array in the snapshot
+	// rebased onto, whatever this session did to it; a session that is not
+	// rebasing commits nodes below an array, as upstream's store creates
+	// them. And a parent group that existed when the session started must
+	// not have been deleted by a concurrent commit.
+	rebasing := base != s.snap
 	final := make(map[string]*Node, len(nodes))
 	for _, n := range nodes {
 		final[n.Path] = n
 	}
 	for path := range cs.newNodes {
 		for _, anc := range ancestors(path) {
-			if fn, ok := final[anc]; ok {
-				if fn.Type != GroupNode {
-					return nil, conflict(fmt.Sprintf("cannot create %s: %s is an array", path, anc))
-				}
+			if bn, ok := byPath[anc]; ok && rebasing && bn.Type != GroupNode {
+				return nil, conflict(fmt.Sprintf("cannot create %s: %s is an array", path, anc))
+			}
+			if _, ok := final[anc]; ok {
 				continue
 			}
 			if on, err := s.snap.Node(anc); err == nil && on.Type == GroupNode {

@@ -525,6 +525,45 @@ func TestRebaseRejectsInvalidParents(t *testing.T) {
 	}
 }
 
+// Store.Set takes a zarr.json below an array, as upstream's store does, at
+// the array's chunk prefix too, and the session commits it. The array
+// keeps its chunks. The writer scenario below_arrays compares the result
+// with icechunk-python's.
+func TestStoreSetBelowArray(t *testing.T) {
+	ctx := context.Background()
+	repo, _ := icechunk.Create(ctx, storage.NewMemory(nil), nil)
+	s, _ := repo.WritableSession(ctx, "main")
+	if err := s.CreateNode(ctx, "/a", int32Array([]uint64{4}, []uint64{2})); err != nil {
+		t.Fatal(err)
+	}
+	st := s.Store()
+	st.Set(ctx, "a/c/0", int32Bytes(0, 1))
+	st.Set(ctx, "a/c/1", int32Bytes(2, 3))
+	if _, err := s.Commit(ctx, "array", nil); err != nil {
+		t.Fatal(err)
+	}
+	s, _ = repo.WritableSession(ctx, "main")
+	st = s.Store()
+	group := []byte(`{"zarr_format":3,"node_type":"group","attributes":{}}`)
+	for _, key := range []string{"a/x/zarr.json", "a/c/zarr.json"} {
+		if err := st.Set(ctx, key, group); err != nil {
+			t.Errorf("Set(%q): %v", key, err)
+		}
+	}
+	if _, err := s.Commit(ctx, "below an array", nil); err != nil {
+		t.Fatal(err)
+	}
+	r, _ := repo.ReadonlySession(ctx, icechunk.AtBranch("main"))
+	for _, p := range []string{"/a/x", "/a/c"} {
+		if n, err := r.Node(p); err != nil || n.Type != icechunk.GroupNode {
+			t.Errorf("%s: %v, %v", p, n, err)
+		}
+	}
+	if got := readInt32s(t, r, "/a"); !slices.Equal(got, []int32{0, 1, 2, 3}) {
+		t.Errorf("a reads %v", got)
+	}
+}
+
 // Rebase consults the transaction logs of expired ancestors folded into a
 // snapshot (pruned_ancestor_tx_logs, spec 2.1).
 func TestRebaseReadsPrunedTxLogs(t *testing.T) {
