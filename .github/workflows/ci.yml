@@ -91,3 +91,26 @@ jobs:
           .venv/bin/python testdata/check_s3_objects.py "$ICECHUNK_S3_ENDPOINT" "$ICECHUNK_S3_BUCKET"
           go test -run '^TestWriteToS3$' ./internal/conformance
           .venv/bin/python testdata/check_s3_objects.py "$ICECHUNK_S3_ENDPOINT" "$ICECHUNK_S3_BUCKET"
+
+  gcsstore:
+    # storage/gcsstore is a module of its own, so that the GCS SDK stays out
+    # of this one. Its tests run against fake-gcs-server.
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: storage/gcsstore
+    env:
+      STORAGE_EMULATOR_HOST: localhost:4443
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: storage/gcsstore/go.mod
+          cache-dependency-path: storage/gcsstore/go.sum
+      - run: >-
+          docker run -d -p 4443:4443 fsouza/fake-gcs-server:1.56.1
+          -scheme http -port 4443 -public-host localhost:4443 -external-url http://localhost:4443
+      - run: curl -sf --retry 30 --retry-connrefused --retry-delay 1 -o /dev/null http://localhost:4443/storage/v1/b
+      - run: go vet ./...
+      - run: go mod tidy -diff
+      - run: go test -race ./...

@@ -150,8 +150,12 @@ and either can append to a repository the other wrote.
 - **Storage backends**: local files and memory (`storage`); plain HTTP(S) and
   S3-compatible APIs with SigV4 for AWS, R2, MinIO, GCS interop and Tigris
   (`storage/httpstore`); R2 bindings and the Workers `fetch` API
-  (`cfworker`). `storage.WithPrefix` roots any of them at a prefix, keeping
-  what it can do (writes, copies, modification times).
+  (`cfworker`); Google Cloud Storage through Google's SDK, with service
+  accounts, workload identity and the other native credentials of
+  upstream's `gcs_storage` (`storage/gcsstore`, a module of its own, so
+  that the SDK stays out of this one). `storage.WithPrefix` roots any of
+  them at a prefix, keeping what it can do (writes, copies, modification
+  times).
 - **Request attribution**, as in icechunk 2.3: every request names itself in
   its `User-Agent` header, with the array path and chunk coordinates it is
   for and the optional `Options.Attribution` labels (client, workload,
@@ -470,8 +474,9 @@ virtual ones once per byte range, inline ones once per manifest.
   with upstream's, network filesystems such as NFS are not supported for
   concurrent writers (nor tested here). Use object storage for anything
   shared. Taking turns on one directory works and is tested.
-- GCS and Azure are reachable only through S3-compatible (HMAC) or plain
-  HTTP access, not their native auth.
+- Azure is reachable only through plain HTTP access, not its native auth.
+  Requests through `storage/gcsstore` carry the SDK's `User-Agent`, not
+  the request attribution.
 - Not decoded: storage transformers (Icechunk arrays are Zarr v3).
 - The JSON API (`serve`) encodes NaN/±Inf as `null`. The `/zarr/` endpoint
   and `format=binary` return exact bytes.
@@ -531,8 +536,9 @@ open an issue, which is worth doing for anything long-lived.
 - `testdata/check_http.py` compares zarr-python reading through the HTTP
   service (native or the Worker) with icechunk-python reading the repository
   directly.
-- Storage backends: `internal/storagetest` checks memory, local files and
-  the S3 store (against a fake S3), each directly and behind `WithPrefix`,
+- Storage backends: `storage/storagetest` checks memory, local files, the
+  S3 store (against a fake S3) and GCS (against fake-gcs-server, in
+  Docker), each directly and behind `WithPrefix`,
   for the same answers to missing keys, ranges, conditional reads and
   writes, deletion, listing, copies and modification times. Memory compares
   `IfMatch` with an object's version and `IfUnmodifiedSince` with when it
@@ -620,6 +626,7 @@ compares with a live icechunk-python, with `ICECHUNK_STRICT=1`: `TestPython*`,
 `TestWriterScenariosLive`, the Go-writer checks and the S3 check against
 `moto_server`. Regenerating fixtures, re-recording, `check_http.py` and R2
 under `wrangler dev` stay manual.
+Another job tests the `storage/gcsstore` module against fake-gcs-server.
 
 ## License
 
