@@ -67,8 +67,8 @@ github.com/klauspost/compress v1.20.5 h1:rJj5VjH4xQxbnLphg6eqUcDxRFCw1jpMdDY9qXl
 github.com/klauspost/compress v1.20.5/go.mod h1:LUdAzn7YLVvxLpc7y3V1m40wESHTgc1422pwwBSKYuI=
 github.com/planetscale/vtprotobuf v0.6.1-0.20240319094008-0393e58bdf10 h1:GFCKgmp0tecUJ0sJuv4pzYCqS9+RGSn52M3FUwPs+uo=
 github.com/planetscale/vtprotobuf v0.6.1-0.20240319094008-0393e58bdf10/go.mod h1:t/avpk3KcrXxUnYOhZhMXJlSEyie6gQbtLq5NM3loB8=
-github.com/solomonsealed/zarr-go v0.2.0 h1:aJuMbTEzpXOYohIIzd8GdCWOt6VE2EeRqS4u15IXsro=
-github.com/solomonsealed/zarr-go v0.2.0/go.mod h1:T9GvNB6tTzTfraO/kNZ7CUDOHrs1ECQjh/c1qTVTQlk=
+github.com/solomonsealed/zarr-go v0.2.1-0.20261217163911-ddeaa6a14bba h1:bknAS7Yz0SvhdTlyT5vs0AXwVLcxJBDUvcH0SbHL4+c=
+github.com/solomonsealed/zarr-go v0.2.1-0.20261217163911-ddeaa6a14bba/go.mod h1:T9GvNB6tTzTfraO/kNZ7CUDOHrs1ECQjh/c1qTVTQlk=
 github.com/spiffe/go-spiffe/v2 v2.8.1 h1:eXZMLsu+3MLEPJyGJkolqtVrteZfQdUpOWj6LTiDl/E=
 github.com/spiffe/go-spiffe/v2 v2.8.1/go.mod h1:47Q0Q9/AqGha8QLHp+kxpH4Wca7X7EnOtlIJy3mxZ3U=
 github.com/stretchr/testify v1.12.1 h1:EuwCh5fleGS7H32xRwO3wRGT7DxrDhLAT6FF8MpWDWE=
