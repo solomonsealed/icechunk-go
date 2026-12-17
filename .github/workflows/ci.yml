@@ -148,3 +148,22 @@ jobs:
       - run: go vet ./...
       - run: go mod tidy -diff
       - run: go test -race ./...
+
+  workerd:
+    # The cfworker tests in workerd, the runtime of Cloudflare Workers, with
+    # an R2 bucket binding on Miniflare's local simulation of R2
+    # (cfworker/testdata/workerd): TestR2Contract checks R2 against the
+    # storage contract (storage/storagetest). Nothing reaches Cloudflare.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: cfworker/testdata/workerd/package-lock.json
+      - run: npm ci --prefix cfworker/testdata/workerd
+      - run: GOOS=js GOARCH=wasm go test -exec "node $PWD/cfworker/testdata/workerd/exec.mjs" ./cfworker
