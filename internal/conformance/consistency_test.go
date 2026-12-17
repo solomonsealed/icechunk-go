@@ -90,6 +90,7 @@ type oracleRepo struct {
 	Lookups       map[string]json.RawMessage `json:"lookups"`
 	Ancestry      map[string][]string        `json:"ancestry"`
 	SnapshotInfos map[string]json.RawMessage `json:"snapshot_infos"`
+	Diffs         map[string]json.RawMessage `json:"diffs"` // a diff or "error:..."
 	Info          oracleInfo                 `json:"info"`
 }
 
@@ -840,6 +841,75 @@ func TestPythonRefs(t *testing.T) {
 				}
 			}
 			expectSame(t, "ancestry of "+label, want, ids)
+		}
+	})
+}
+
+// diffEntry describes a diff as oracle.py does.
+func diffEntry(d icechunk.Diff) map[string]any {
+	paths := func(p []string) []string { return append([]string{}, p...) }
+	chunks := map[string]any{}
+	for p, coords := range d.UpdatedChunks {
+		chunks[p] = coords
+	}
+	moved := [][]string{}
+	for _, m := range d.MovedNodes {
+		moved = append(moved, []string{m.From, m.To})
+	}
+	return map[string]any{
+		"new_groups":     paths(d.NewGroups),
+		"new_arrays":     paths(d.NewArrays),
+		"deleted_groups": paths(d.DeletedGroups),
+		"deleted_arrays": paths(d.DeletedArrays),
+		"updated_groups": paths(d.UpdatedGroups),
+		"updated_arrays": paths(d.UpdatedArrays),
+		"updated_chunks": chunks,
+		"moved_nodes":    moved,
+		"is_empty":       d.IsEmpty(),
+	}
+}
+
+// TestPythonDiffs: Repository.diff from every snapshot to every snapshot
+// (failing unless from is an ancestor of to), and from a missing branch or
+// snapshot. Labels are "from..to", a bare id being a snapshot.
+func TestPythonDiffs(t *testing.T) {
+	forEachFixture(t, func(t *testing.T, fx *fixture) {
+		ctx := context.Background()
+		r := fx.o.Repo
+		if len(r.Diffs) == 0 {
+			t.Fatal("the oracle records no diffs")
+		}
+		version := func(v string) icechunk.Version {
+			if !strings.Contains(v, ":") {
+				v = "snapshot:" + v
+			}
+			return versionOf(t, v)
+		}
+		for _, label := range sortedKeys(r.Diffs) {
+			from, to, _ := strings.Cut(label, "..")
+			d, err := fx.repo.Diff(ctx, version(from), version(to))
+			var want string
+			if json.Unmarshal(r.Diffs[label], &want) != nil {
+				if err != nil {
+					t.Errorf("diff %s: %v (icechunk-python diffs)", label, err)
+					continue
+				}
+				var entry map[string]any
+				json.Unmarshal(r.Diffs[label], &entry)
+				expectSame(t, "diff "+label, entry, diffEntry(d))
+				continue
+			}
+			sentinel := map[string]error{
+				"error:InvalidInputError":     icechunk.ErrNotAncestor,
+				"error:RefNotFoundError":      icechunk.ErrRefNotFound,
+				"error:SnapshotNotFoundError": icechunk.ErrSnapshotNotFound,
+			}[want]
+			switch {
+			case err == nil:
+				t.Errorf("diff %s: icechunk-python fails (%s), go diffs", label, want)
+			case sentinel != nil && !errors.Is(err, sentinel):
+				t.Errorf("diff %s: err = %v, want %v (python %s)", label, err, sentinel, want)
+			}
 		}
 	})
 }
