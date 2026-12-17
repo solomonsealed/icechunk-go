@@ -206,7 +206,9 @@ and either can append to a repository the other wrote.
   upstream does, since future timestamps would block other writers.
 - Branches and tags: create, reset and delete, honouring the repository's
   status and feature flags. The ops log and everything else in the repo info
-  file are carried over byte-for-byte.
+  file are carried over byte-for-byte. `ResetBranchFrom` resets a branch
+  only if it is still at a given snapshot, as upstream's `reset_branch` with
+  `from_snapshot_id`, and otherwise fails with a `*ConflictError`.
 - Feature flags, as in icechunk 2.4: an operation the repository has
   switched off is refused as upstream refuses it, with a
   `*FeatureDisabledError` naming the flag (`errors.Is(err,

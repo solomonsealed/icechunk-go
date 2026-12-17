@@ -196,6 +196,9 @@ func TestFeatureFlagMessages(t *testing.T) {
 			return r.CreateBranch(ctx, "main", SnapshotID{1}) // neither a new name nor a snapshot
 		}},
 		{featureResetBranch, "branch reset", func(r *Repository, _ *Session) error { return r.ResetBranch(ctx, "nope", SnapshotID{1}) }},
+		{featureResetBranch, "branch reset", func(r *Repository, _ *Session) error {
+			return r.ResetBranchFrom(ctx, "main", SnapshotID{1}, SnapshotID{2}) // main is elsewhere, and no snapshot
+		}},
 		{featureDeleteBranch, "branch delete", func(r *Repository, _ *Session) error { return r.DeleteBranch(ctx, "nope") }},
 		{featureCreateTag, "tag creation", func(r *Repository, _ *Session) error { return r.CreateTag(ctx, "t", SnapshotID{1}) }},
 		{featureDeleteTag, "tag delete", func(r *Repository, _ *Session) error { return r.DeleteTag(ctx, "nope") }},
