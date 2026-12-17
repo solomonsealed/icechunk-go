@@ -150,7 +150,10 @@ jobs:
       - run: >-
           docker run -d -p 127.0.0.1:10000:10000 mcr.microsoft.com/azure-storage/azurite:3.38.0
           azurite-blob --blobHost 0.0.0.0 --inMemoryPersistence --skipApiVersionCheck --disableTelemetry
-      - run: curl -sS --retry 30 --retry-connrefused --retry-delay 1 -o /dev/null "$ICECHUNK_AZURITE_ENDPOINT"
+      # Docker can reset the connection while the blob service starts.
+      - run: >-
+          curl -sS --retry 30 --retry-all-errors --retry-delay 1 --max-time 5
+          --retry-max-time 45 -o /dev/null "$ICECHUNK_AZURITE_ENDPOINT"
       - run: go vet ./...
       - run: go mod tidy -diff
       - run: go test -race ./...
