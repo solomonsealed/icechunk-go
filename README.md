@@ -115,7 +115,10 @@ and either can append to a repository the other wrote.
 - **Branches, tags (deleted tags hidden), snapshot ids, ancestry, commit and
   repository metadata** (MessagePack in v1, FlexBuffers in v2), plus repo
   config, status and the whole ops log (`Repository.OpsLog` follows it into
-  older repo info files). As upstream, spec v2 opens only snapshots the repo
+  older repo info files). `Repository.Diff` lists what the commits from a
+  snapshot to a later one did (nodes created, deleted, updated and moved,
+  and chunks written), from their transaction logs, as upstream's
+  `Repository.diff`. As upstream, spec v2 opens only snapshots the repo
   info lists: not those of expired history, nor the ones icechunk 2.3 writes
   for forked sessions until they are merged. Spec v1 refs are found under the percent-encoded
   keys upstream stores them at, and `zarr.json` attributes keep integers
@@ -292,6 +295,7 @@ nd, err := arr.Read(ctx, []uint64{0, 0, 0}, []uint64{1, 90, 180}) // start, coun
 temps, err := zarr.Convert[float32](nd)                          // or nd.Values(), nd.Float64s()
 
 for si, err := range repo.Ancestry(ctx, icechunk.AtBranch("main")) { /* commits */ }
+d, err := repo.Diff(ctx, icechunk.AtTag("v1"), icechunk.AtBranch("main"))  // d.UpdatedChunks["/temperature"]
 raw, err := session.Store().Get(ctx, "temperature/c/0/0/0")      // Zarr key/value view
 for key, err := range session.Store().WalkKeys(ctx, "temperature/c/0/") { /* keys as found */ }
 ```
@@ -439,7 +443,6 @@ icechunk-go tag    ./repo v1 main
   with upstream's, network filesystems such as NFS are not supported for
   concurrent writers (nor tested here). Use object storage for anything
   shared. Taking turns on one directory works and is tested.
-- Diffs between snapshots are not exposed.
 - GCS and Azure are reachable only through S3-compatible (HMAC) or plain
   HTTP access, not their native auth.
 - Not decoded: storage transformers (Icechunk arrays are Zarr v3).
@@ -471,12 +474,13 @@ open an issue, which is worth doing for anything long-lived.
   deletions, repo metadata, status, flags and a multi-file ops log). Go must
   reproduce the SHA-256 of every array's bytes.
 - Consistency with icechunk-python: `testdata/oracle/oracle.py` records what
-  icechunk-python reads from every fixture above (refs, ancestry, repo info,
-  snapshots, manifests, every store key and byte range, listings, malformed
-  keys, sessions at snapshot files nothing lists, chunk refs, region and
-  per-chunk reads, and virtual chunks with ETag and Last-Modified checks
-  against a local S3 endpoint). The `TestPython*`
-  tests require the Go reader and the HTTP service to read the same.
+  icechunk-python reads from every fixture above (refs, ancestry, diffs
+  between every two snapshots, repo info, snapshots, manifests, every store
+  key and byte range, listings, malformed keys, sessions at snapshot files
+  nothing lists, chunk refs, region and per-chunk reads, and virtual chunks
+  with ETag and Last-Modified checks against a local S3 endpoint). The
+  `TestPython*` tests require the Go reader and the HTTP service to read
+  the same.
   Deliberate differences are listed in `acceptedDivergence`, and ones not yet
   fixed in `knownInconsistencies` (these fail with `ICECHUNK_STRICT=1`).
 - Corrupted flatbuffers (thousands of random mutations) must produce errors,

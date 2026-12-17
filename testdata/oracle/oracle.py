@@ -14,7 +14,8 @@ Each fixture gets testdata/oracle/<fixture>.json.gz (compact JSON; pass
   repo       spec version, branches, tags, ref lookups that fail (and
              sessions at snapshot files no ref or repo info lists), the
              ancestry of every branch, tag and snapshot, every snapshot's
-             commit info, and (spec v2) the repo info file: status, metadata,
+             commit info, Repository.diff from every snapshot to every
+             snapshot, and (spec v2) the repo info file: status, metadata,
              feature flags, ops log, stored config.
   manifests  per manifest file, chunk ref counts by kind and array.
   snapshots  per snapshot: file header, manifest files, nodes (ids, shapes,
@@ -312,6 +313,20 @@ def snapshot_info(si) -> dict:
     }
 
 
+def describe_diff(d) -> dict:
+    return {
+        "new_groups": sorted(d.new_groups),
+        "new_arrays": sorted(d.new_arrays),
+        "deleted_groups": sorted(d.deleted_groups),
+        "deleted_arrays": sorted(d.deleted_arrays),
+        "updated_groups": sorted(d.updated_groups),
+        "updated_arrays": sorted(d.updated_arrays),
+        "updated_chunks": {path: sorted(coords) for path, coords in d.updated_chunks.items()},
+        "moved_nodes": [list(m) for m in d.moved_nodes],
+        "is_empty": d.is_empty(),
+    }
+
+
 def normalize_update(u: dict) -> dict:
     """An inspect_repo_info() update, in the shape of the Go Update struct."""
     t = dict(u["update_type"])
@@ -424,6 +439,17 @@ def describe_repo(repo, spec: int, stored_config, path: Path) -> tuple[dict, lis
         walk(f"snapshot:{sid}", snapshot_id=sid)
     out["ancestry"] = ancestry
     out["snapshot_infos"] = {sid: snapshot_info(repo.lookup_snapshot(sid)) for sid in sorted(set(snapshot_ids) | set(infos))}
+    # Diffs between every two snapshots, keyed "from..to": most fail, as
+    # from must be an ancestor of to.
+    diffs = {}
+    for to in out["snapshot_infos"]:
+        for frm in out["snapshot_infos"]:
+            diffs[f"{frm}..{to}"] = outcome(lambda: describe_diff(repo.diff(from_snapshot_id=frm, to_snapshot_id=to)))
+    diffs["branch:does-not-exist..branch:main"] = outcome(
+        lambda: describe_diff(repo.diff(from_branch="does-not-exist", to_branch="main")))
+    diffs[f"{MISSING_SNAPSHOT}..branch:main"] = outcome(
+        lambda: describe_diff(repo.diff(from_snapshot_id=MISSING_SNAPSHOT, to_branch="main")))
+    out["diffs"] = diffs
     # Snapshot files the repo info does not list (expired history, and the
     # snapshots of forked sessions, unregistered since icechunk 2.3.0): spec
     # v2 refuses to open them by id.

@@ -2,6 +2,7 @@ package icechunk
 
 import (
 	"bytes"
+	"fmt"
 	"sort"
 
 	flatbuffers "github.com/google/flatbuffers/go"
@@ -222,6 +223,7 @@ type txLog struct {
 	deletedGroups, deletedArrays []NodeID
 	updatedGroups, updatedArrays []NodeID
 	updatedChunks                map[NodeID][][]uint32
+	moved                        []Move // read, never written
 }
 
 func sortNodeIDs(ids []NodeID) []NodeID {
@@ -277,12 +279,12 @@ func encodeTxLog(t *txLog) ([]byte, error) {
 }
 
 // parseTxLog decodes the parts of a transaction log used for conflict
-// detection.
-func parseTxLog(raw []byte, limit int64) (t *txLog, moves int, err error) {
+// detection and diffs.
+func parseTxLog(raw []byte, limit int64) (t *txLog, err error) {
 	defer recoverFormat(&err)
 	_, buf, err := format.Decode(raw, format.FileTypeTransactionLog, limit)
 	if err != nil {
-		return nil, 0, err
+		return nil, err
 	}
 	root := fbs.GetRootAsTransactionLog(buf, 0)
 	need(root.MissingRequired())
@@ -319,5 +321,16 @@ func parseTxLog(raw []byte, limit int64) (t *txLog, moves int, err error) {
 			t.updatedChunks[id] = append(t.updatedChunks[id], c)
 		}
 	}
-	return t, root.MovedNodesLength(), nil
+	// As upstream, each move needs all four of its fields, though the
+	// schema does not require them.
+	var mo fbs.MoveOperation
+	for i := 0; i < vecLen(root.MovedNodesLength(), buf); i++ {
+		root.MovedNodes(&mo, i)
+		from, to := mo.From(), mo.To()
+		if from == nil || to == nil || mo.NodeId(nil) == nil || mo.NodeType() > fbs.NodeTypeArray {
+			panic(fmt.Sprintf("move %d lacks a field or has an unknown node type", i))
+		}
+		t.moved = append(t.moved, Move{From: string(from), To: string(to)})
+	}
+	return t, nil
 }
