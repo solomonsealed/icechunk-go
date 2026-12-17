@@ -494,7 +494,9 @@ open an issue, which is worth doing for anything long-lived.
   layout-identical form first.
 - The tests that compare Go with upstream and icechunk-python, described
   below, live in `internal/conformance`; the rest sit next to the code they
-  test.
+  test. Without Python, they replay answers recorded from icechunk-python
+  and fail if one is missing, naming the command that records it
+  (`internal/conformance/recordings_test.go` lists them).
 - `testdata/upstream`: upstream's own on-disk compatibility fixtures. The tests
   assert the same facts as upstream's `test_can_read_old.py`.
 - `testdata/generated`: repositories written by icechunk-python 2.4.2 (with

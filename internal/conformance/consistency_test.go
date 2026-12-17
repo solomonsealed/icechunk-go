@@ -224,50 +224,41 @@ var (
 	fixturesOnce sync.Once
 	fixturesList []*fixture
 	fixturesErr  error
-	fixturesSkip string
 )
 
 // pythonFixtures loads every oracle file (recording them first when
 // ICECHUNK_PYTHON is set) and opens the matching repositories.
 func pythonFixtures(t *testing.T) []*fixture {
 	t.Helper()
-	fixturesOnce.Do(func() { fixturesList, fixturesSkip, fixturesErr = loadPythonFixtures() })
+	fixturesOnce.Do(func() { fixturesList, fixturesErr = loadPythonFixtures() })
 	if fixturesErr != nil {
 		t.Fatal(fixturesErr)
-	}
-	if fixturesSkip != "" {
-		t.Skip(fixturesSkip)
 	}
 	return fixturesList
 }
 
-func loadPythonFixtures() ([]*fixture, string, error) {
+func loadPythonFixtures() ([]*fixture, error) {
 	dir := testdata + "/oracle"
 	if py := os.Getenv("ICECHUNK_PYTHON"); py != "" {
 		tmp, err := os.MkdirTemp("", "icechunk-oracle-")
 		if err != nil {
-			return nil, "", err
+			return nil, err
 		}
 		cmd := exec.Command(py, "testdata/oracle/oracle.py", "--out", tmp)
 		cmd.Dir = repoRoot // so a relative ICECHUNK_PYTHON resolves from the module root
 		var stderr bytes.Buffer
 		cmd.Stderr = &stderr
 		if err := cmd.Run(); err != nil {
-			return nil, "", fmt.Errorf("recording with %s: %v\n%s", py, err, tail(stderr.String(), 4000))
+			return nil, fmt.Errorf("recording with %s: %v\n%s", py, err, tail(stderr.String(), 4000))
 		}
 		dir = tmp
 	}
-	files, _ := filepath.Glob(filepath.Join(dir, "*.json.gz"))
-	if len(files) == 0 {
-		return nil, "no oracle files in " + dir + " (run testdata/oracle/oracle.py)", nil
+	oracles, err := readOracles(dir)
+	if err != nil {
+		return nil, err
 	}
-	sort.Strings(files)
 	var out []*fixture
-	for _, f := range files {
-		o, err := readOracle(f)
-		if err != nil {
-			return nil, "", fmt.Errorf("%s: %w", f, err)
-		}
+	for _, o := range oracles {
 		fx := &fixture{name: o.Meta.Fixture, o: o, arrayAt: map[string]arrayLoc{}}
 		containers := map[string]storage.Storage{}
 		if len(o.Virtual) > 0 {
@@ -279,7 +270,7 @@ func loadPythonFixtures() ([]*fixture, string, error) {
 			for prefix := range o.Virtual {
 				u, err := url.Parse(prefix)
 				if err != nil {
-					return nil, "", err
+					return nil, err
 				}
 				containers[prefix] = httpstore.NewS3(storage.S3Config{
 					Bucket: u.Host, Prefix: strings.Trim(u.Path, "/"), Endpoint: srv.URL, Anonymous: true,
@@ -290,7 +281,7 @@ func loadPythonFixtures() ([]*fixture, string, error) {
 			VirtualChunkContainers: containers,
 		})
 		if err != nil {
-			return nil, "", fmt.Errorf("opening %s: %w", o.Meta.Path, err)
+			return nil, fmt.Errorf("opening %s: %w", o.Meta.Path, err)
 		}
 		for _, sid := range sortedKeys(o.Snapshots) {
 			for _, n := range o.Snapshots[sid].Nodes {
@@ -301,7 +292,37 @@ func loadPythonFixtures() ([]*fixture, string, error) {
 		}
 		out = append(out, fx)
 	}
-	return out, "", nil
+	return out, nil
+}
+
+// readOracles reads the oracle file of every fixture in oracleFixtures from
+// dir, which must hold no others.
+func readOracles(dir string) ([]*oracleFile, error) {
+	var out []*oracleFile
+	var errs []error
+	for _, name := range oracleFixtures {
+		path := filepath.Join(dir, name+".json.gz")
+		o, err := readOracle(path)
+		if err == nil && o.Meta.Fixture != name {
+			err = fmt.Errorf("records fixture %q", o.Meta.Fixture)
+		}
+		if err != nil {
+			errs = append(errs, recordingError(path, "oracle of "+name, err, "python testdata/oracle/oracle.py "+name))
+			continue
+		}
+		out = append(out, o)
+	}
+	files, err := filepath.Glob(filepath.Join(dir, "*.json.gz"))
+	if err != nil {
+		return nil, err
+	}
+	for _, f := range files {
+		if name := strings.TrimSuffix(filepath.Base(f), ".json.gz"); !slices.Contains(oracleFixtures, name) {
+			errs = append(errs, fmt.Errorf("%s: fixture %s is not in oracleFixtures; add it there, or remove the file",
+				strings.TrimPrefix(f, repoRoot+"/"), name))
+		}
+	}
+	return out, errors.Join(errs...)
 }
 
 func readOracle(path string) (*oracleFile, error) {

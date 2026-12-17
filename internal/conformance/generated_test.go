@@ -10,8 +10,10 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
 	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"sort"
@@ -41,30 +43,51 @@ type expectations struct {
 
 func loadExpected(t *testing.T) expectations {
 	t.Helper()
-	raw, err := os.ReadFile(testdata + "/generated/expected.json")
+	e, err := readExpected(testdata)
 	if err != nil {
-		t.Skipf("generated fixtures missing (run testdata/generate.py): %v", err)
+		t.Fatal(err)
 	}
+	return e
+}
+
+// readExpected reads what testdata/generate.py recorded about the arrays of
+// the generated repositories, from <root>/generated/expected.json, which
+// must cover generatedArrays.
+func readExpected(root string) (expectations, error) {
+	path := filepath.Join(root, "generated", "expected.json")
+	// generate.py rewrites the repositories, so the oracle must follow.
+	regenerate := "python testdata/generate.py && python testdata/oracle/oracle.py && python testdata/oracle/storage_stats.py"
 	var e expectations
-	if err := json.Unmarshal(raw, &e); err != nil {
-		t.Fatal(err)
-	}
 	var top map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &top); err != nil {
-		t.Fatal(err)
+	raw, err := os.ReadFile(path)
+	if err == nil {
+		err = json.Unmarshal(raw, &e)
+	}
+	if err == nil {
+		err = json.Unmarshal(raw, &top)
+	}
+	if err != nil {
+		return e, recordingError(path, "generated arrays", err, regenerate)
 	}
 	e.Repos = map[string]map[string]map[string]json.RawMessage{}
-	for name, v := range top {
+	for _, name := range sortedKeys(top) {
 		if name == "_meta" {
 			continue
 		}
 		var r map[string]map[string]json.RawMessage
-		if err := json.Unmarshal(v, &r); err != nil {
-			t.Fatal(err)
+		if err := json.Unmarshal(top[name], &r); err != nil {
+			return e, recordingError(path, "generated arrays", fmt.Errorf("%s: %w", name, err), regenerate)
 		}
 		e.Repos[name] = r
 	}
-	return e
+	var errs []error
+	for _, name := range generatedArrays {
+		if len(e.Repos[name]["main"]) == 0 {
+			errs = append(errs, recordingError(path, "generated arrays of "+name, errors.New("not recorded"),
+				"python testdata/generate.py "+name+" && python testdata/oracle/oracle.py "+name+" && python testdata/oracle/storage_stats.py"))
+		}
+	}
+	return e, errors.Join(errs...)
 }
 
 func openGenerated(t *testing.T, name string, opts *icechunk.Options) *icechunk.Repository {

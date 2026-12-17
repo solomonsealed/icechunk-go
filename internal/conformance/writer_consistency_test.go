@@ -138,13 +138,22 @@ func decodeJSON(raw []byte, v any) error {
 
 func loadScenarios(t *testing.T) (map[string]scenario, []string) {
 	t.Helper()
-	raw, err := os.ReadFile(writerTestdata + "/scenarios.json")
+	sc, err := readScenarios(writerTestdata)
 	if err != nil {
 		t.Fatal(err)
 	}
+	return sc, sortedKeys(sc)
+}
+
+// readScenarios reads <dir>/scenarios.json.
+func readScenarios(dir string) (map[string]scenario, error) {
+	raw, err := os.ReadFile(filepath.Join(dir, "scenarios.json"))
+	if err != nil {
+		return nil, err
+	}
 	var sc map[string]scenario
 	if err := json.Unmarshal(raw, &sc); err != nil {
-		t.Fatal(err)
+		return nil, err
 	}
 	for name, s := range sc {
 		if s.Like == "" {
@@ -152,7 +161,7 @@ func loadScenarios(t *testing.T) (map[string]scenario, []string) {
 		}
 		other, ok := sc[s.Like]
 		if !ok || other.Like != "" {
-			t.Fatalf("scenario %s is like %q, which is not a scenario with its own steps", name, s.Like)
+			return nil, fmt.Errorf("scenario %s is like %q, which is not a scenario with its own steps", name, s.Like)
 		}
 		if s.Setup == nil {
 			s.Setup = other.Setup
@@ -162,7 +171,7 @@ func loadScenarios(t *testing.T) (map[string]scenario, []string) {
 		}
 		sc[name] = s
 	}
-	return sc, sortedKeys(sc)
+	return sc, nil
 }
 
 func parseSteps(t *testing.T, sc scenario) []step {
@@ -184,15 +193,49 @@ type expectedRun struct {
 
 func loadRecordedRun(t *testing.T, name string) expectedRun {
 	t.Helper()
-	raw, err := os.ReadFile(fmt.Sprintf("%s/expected/%s.json", writerTestdata, name))
+	e, err := readRecordedRun(writerTestdata, name)
 	if err != nil {
-		t.Skipf("no recorded run for %s (run testdata/writer/scenario.py record): %v", name, err)
-	}
-	var e expectedRun
-	if err := decodeJSON(raw, &e); err != nil {
 		t.Fatal(err)
 	}
 	return e
+}
+
+// readRecordedRun reads icechunk-python's run of a scenario from
+// <dir>/expected.
+func readRecordedRun(dir, name string) (expectedRun, error) {
+	path := filepath.Join(dir, "expected", name+".json")
+	var e expectedRun
+	raw, err := os.ReadFile(path)
+	if err == nil {
+		err = decodeJSON(raw, &e)
+	}
+	if err != nil {
+		return e, recordingError(path, "scenario "+name, err, "python testdata/writer/scenario.py record "+name)
+	}
+	return e, nil
+}
+
+// checkWriterRecordings checks that every scenario in <dir>/scenarios.json
+// has its recorded run, and its initial repository if it starts from one.
+func checkWriterRecordings(dir string) error {
+	scenarios, err := readScenarios(dir)
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, name := range sortedKeys(scenarios) {
+		if _, err := readRecordedRun(dir, name); err != nil {
+			errs = append(errs, err)
+		}
+		if scenarios[name].hasInitial() {
+			path := filepath.Join(dir, "initial", name)
+			if _, err := os.Stat(filepath.Join(path, "repo")); err != nil {
+				errs = append(errs, recordingError(path, "initial repository of scenario "+name, err,
+					"python testdata/writer/scenario.py record "+name))
+			}
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // ---------------------------------------------------------------------------
