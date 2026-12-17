@@ -77,6 +77,12 @@ reads and writes the encoded chunks of one array, bound to its node, as
 `icezarr.OpenArray` does. The `icechunk` package itself does not depend
 on zarr-go: programs that only need Icechunk, such as ones that read
 history or copy encoded chunks, do not build zarr-go's codecs in.
+[`examples/exergy-zarr`](examples/exergy-zarr) adapts `Session.Store()`
+for another Go library,
+[exergy-dev/zarr-go](https://pkg.go.dev/github.com/exergy-dev/zarr-go), in
+a module of its own. Its tests cover what such an adapter translates
+(missing keys, byte ranges, listing, creates, deletes) and compare its
+reads with `icezarr.OpenArray`'s.
 
 [`examples/go-writer`](examples/go-writer) is a complete program that
 appends a day of data per run, to a local directory or an R2 bucket. It is
@@ -627,6 +633,7 @@ compares with a live icechunk-python, with `ICECHUNK_STRICT=1`: `TestPython*`,
 `moto_server`. Regenerating fixtures, re-recording, `check_http.py` and R2
 under `wrangler dev` stay manual.
 Another job tests the `storage/gcsstore` module against fake-gcs-server.
+Another tests the `examples/exergy-zarr` module.
 [wasm-size](.github/workflows/wasm-size.yml) vets the Worker example and
 builds it with `examples/worker/build.sh`, recording the commit, Go version,
 target, flags and raw and gzipped size of `build/app.wasm` in the run's
