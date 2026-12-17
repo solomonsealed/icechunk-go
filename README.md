@@ -386,7 +386,19 @@ icechunk-go serve -addr :8080 ./repo        # same API as the Worker (-write-tok
 icechunk-go create ./new-repo
 icechunk-go branch ./repo dev main          # -delete to delete
 icechunk-go tag    ./repo v1 main
+icechunk-go stats  ./repo [group]           # manifests and chunk refs per array (-json for scripts)
+icechunk-go stats  -all ./repo              # chunk storage of every snapshot a branch or tag reaches
+icechunk-go chunks -json ./repo temperature # one chunk ref a line
 ```
+
+`stats` reads manifests only, one at a time, never chunks. Per array it
+gives the manifests and their bytes, and the chunk refs and their bytes
+by kind (inline, native, virtual), then the totals and the virtual chunks
+grouped by the directory of their objects; `-json` uses the field names
+of upstream's `inspect_manifest` and `chunk_storage_stats`. `stats -all` is
+upstream's `Repository.chunk_storage_stats` (`Repository.ChunkStorageStats`
+in Go): native chunks counted once however many snapshots share them,
+virtual ones once per byte range, inline ones once per manifest.
 
 ## Limitations
 
@@ -576,6 +588,7 @@ go test ./...
 python3.13 -m venv .venv && .venv/bin/pip install -r testdata/requirements.txt
 python testdata/generate.py                    # regenerate fixtures (icechunk, zarr, numpy)
 python testdata/oracle/oracle.py               # re-record icechunk-python's answers for TestPython*
+python testdata/oracle/storage_stats.py        # and its chunk_storage_stats, for TestPythonChunkStorageStats
 ICECHUNK_PYTHON=.venv/bin/python go test -run Python ./internal/conformance   # compare with a live icechunk-python
 python testdata/writer/scenario.py record      # re-record icechunk-python's writer scenario runs
 ICECHUNK_PYTHON=.venv/bin/python go test -run WriterScenarios ./internal/conformance   # interleave with a live icechunk-python
