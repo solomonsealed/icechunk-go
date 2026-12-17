@@ -354,3 +354,50 @@ func TestKeysIcechunkCannotHold(t *testing.T) {
 		}
 	}
 }
+
+// zarr-go refuses new array specs that zarr-python refuses: a chunk size
+// of 0 and an empty list of chunk edges create nothing. A dimension of
+// length 0 takes any chunk edges, and Icechunk counts its chunks before
+// the array grows into them.
+func TestNewArraySpecs(t *testing.T) {
+	ctx := context.Background()
+	repo, w := newRepo(t)
+	for _, sp := range []zarr.ArraySpec{
+		{Shape: []uint64{4}, ChunkShape: []uint64{0}, DataType: "int32"},
+		{Shape: []uint64{4}, ChunkShape: []uint64{2}, ChunkEdges: [][]uint64{{}}, DataType: "int32"},
+	} {
+		if _, err := icezarr.CreateArray(ctx, w, "a", sp, nil); err == nil {
+			t.Errorf("created %+v", sp)
+		}
+		if _, err := zarr.CreateArray(ctx, icezarr.NewStore(w), "a", sp, nil); err == nil {
+			t.Errorf("created %+v through the store", sp)
+		}
+		if _, err := w.Node("/a"); !errors.Is(err, icechunk.ErrNodeNotFound) {
+			t.Errorf("refused %+v, but /a: %v", sp, err)
+		}
+	}
+
+	a, err := zarr.CreateArray(ctx, icezarr.NewStore(w), "a", zarr.ArraySpec{
+		Shape: []uint64{0}, ChunkShape: []uint64{1}, ChunkEdges: [][]uint64{{2, 3}}, DataType: "int32", FillValue: int32(-1),
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, err := w.Node("/a"); err != nil || n.Array.Shape[0] != (icechunk.DimensionShape{ArrayLength: 0, NumChunks: 2}) {
+		t.Fatalf("created %+v, %v", n.Array.Shape, err)
+	}
+	if err := a.Append(ctx, int32s(t, []uint64{4}, 1, 2, 3, 4), 0); err != nil {
+		t.Fatal(err)
+	}
+	commit(t, w)
+	r := readonly(t, repo)
+	if a, err = icezarr.OpenArray(ctx, r, "a", nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := values(t, a); !slices.Equal(got, []int32{1, 2, 3, 4}) {
+		t.Errorf("read back %v", got)
+	}
+	if n, err := r.Node("/a"); err != nil || n.Array.Shape[0] != (icechunk.DimensionShape{ArrayLength: 4, NumChunks: 2}) {
+		t.Errorf("committed %+v, %v", n.Array.Shape, err)
+	}
+}
