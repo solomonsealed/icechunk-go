@@ -332,6 +332,13 @@ func (s *Session) writable() (storage.Writer, error) {
 // SetMetadata creates or updates the array or group at path from its
 // zarr.json document, like writing "<path>/zarr.json" to a Zarr store.
 func (s *Session) SetMetadata(ctx context.Context, path string, zarrJSON []byte) error {
+	return s.setMetadata(path, zarrJSON, nil)
+}
+
+// setMetadata is SetMetadata. If check is not nil, the document is stored
+// only over a node at path that check accepts, checked under the lock
+// that stores it.
+func (s *Session) setMetadata(path string, zarrJSON []byte, check func(*Node) error) error {
 	if _, err := s.writable(); err != nil {
 		return err
 	}
@@ -349,8 +356,16 @@ func (s *Session) SetMetadata(ctx context.Context, path string, zarrJSON []byte)
 	if s.cs == nil {
 		return ErrReadOnlySession
 	}
-	s.gen++
 	existing, err := s.nodeLocked(path)
+	if check != nil {
+		if err != nil {
+			return err
+		}
+		if err := check(existing); err != nil {
+			return err
+		}
+	}
+	s.gen++
 	switch {
 	case errors.Is(err, ErrNodeNotFound):
 		for _, anc := range ancestors(path) {

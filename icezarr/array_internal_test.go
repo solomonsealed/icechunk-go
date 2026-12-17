@@ -3,7 +3,10 @@ package icezarr
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -77,5 +80,129 @@ func TestWriteRetriesOnceWhenMetadataChanges(t *testing.T) {
 	}
 	if data, _, err := c.h.GetChunk(ctx, []uint32{0}); err != nil || !bytes.Equal(data, []byte{1, 2}) {
 		t.Errorf("chunk 0: %v, %v", data, err)
+	}
+}
+
+// TestRepairKeepsConcurrentChanges: the repair stored before the first
+// write replaces only the zarr.json it was made from. A zarr.json changed
+// meanwhile is repaired in its turn, once; an array that replaced the
+// array is left as it is, and the write fails.
+func TestRepairKeepsConcurrentChanges(t *testing.T) {
+	ctx := context.Background()
+	// stored is a uint8 array of shape [4] with a chunk size of 0, which
+	// zarr-go reads as 1 and stores repaired before the first write.
+	stored := func(attrs string) []byte {
+		return []byte(`{"zarr_format":3,"node_type":"array","shape":[4],"data_type":"uint8",` +
+			`"chunk_grid":{"name":"regular","configuration":{"chunk_shape":[0]}},` +
+			`"chunk_key_encoding":{"name":"default","configuration":{"separator":"/"}},` +
+			`"fill_value":0,"codecs":[{"name":"bytes"}],"attributes":` + attrs + `}`)
+	}
+	other, err := zarr.ArraySpec{Shape: []uint64{8}, ChunkShape: []uint64{4}, DataType: "float64"}.Metadata()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name string
+		// change changes /a before the i-th repair is stored, from 1.
+		change func(s *icechunk.Session, i int) error
+		err    error
+		// check checks the zarr.json of /a after the write.
+		check func(doc []byte) error
+	}{
+		{
+			name: "attributes set",
+			change: func(s *icechunk.Session, i int) error {
+				if i > 1 {
+					return nil
+				}
+				return s.SetMetadata(ctx, "/a", stored(`{"set":"concurrently"}`))
+			},
+			check: func(doc []byte) error {
+				m, err := zarr.ParseMetadata(doc)
+				if err != nil {
+					return err
+				}
+				var attrs struct {
+					Attributes map[string]any `json:"attributes"`
+				}
+				if err := json.Unmarshal(doc, &attrs); err != nil {
+					return err
+				}
+				if m.RepairPending() || !slices.Equal(m.ChunkShape, []uint64{1}) || attrs.Attributes["set"] != "concurrently" {
+					return fmt.Errorf("not the concurrent change, repaired: %s", doc)
+				}
+				return nil
+			},
+		},
+		{
+			name: "attributes set before each repair",
+			change: func(s *icechunk.Session, i int) error {
+				return s.SetMetadata(ctx, "/a", stored(fmt.Sprintf(`{"i":%d}`, i)))
+			},
+			err: icechunk.ErrMetadataChanged,
+			check: func(doc []byte) error {
+				if !bytes.Equal(doc, stored(`{"i":2}`)) {
+					return fmt.Errorf("not the last change: %s", doc)
+				}
+				return nil
+			},
+		},
+		{
+			name: "array replaced",
+			change: func(s *icechunk.Session, i int) error {
+				if err := s.DeleteNode(ctx, "/a"); err != nil {
+					return err
+				}
+				return s.CreateNode(ctx, "/a", other)
+			},
+			err: icechunk.ErrNodeNotFound,
+			check: func(doc []byte) error {
+				if !bytes.Equal(doc, other) {
+					return fmt.Errorf("not the new array's: %s", doc)
+				}
+				return nil
+			},
+		},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			repo, err := icechunk.Create(ctx, storage.NewMemory(nil), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			s, err := repo.WritableSession(ctx, "main")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := s.SetMetadata(ctx, "/a", stored(`{}`)); err != nil {
+				t.Fatal(err)
+			}
+			a, err := OpenArray(ctx, s, "/a", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			repairs := 0
+			testHookBeforeRepair = func() {
+				repairs++
+				if err := c.change(s, repairs); err != nil {
+					t.Error(err)
+				}
+			}
+			t.Cleanup(func() { testHookBeforeRepair = nil })
+			one, err := zarr.FromSlice([]uint64{1}, []uint8{7})
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = a.Write(ctx, []uint64{0}, one)
+			if c.err == nil && err != nil || !errors.Is(err, c.err) {
+				t.Errorf("write: %v, want %v", err, c.err)
+			}
+			n, err := s.Node("/a")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := c.check(n.ZarrMetadata); err != nil {
+				t.Errorf("zarr.json after the write: %v", err)
+			}
+		})
 	}
 }
