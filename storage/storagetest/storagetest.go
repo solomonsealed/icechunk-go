@@ -4,6 +4,7 @@
 // copies and modification times. Each backend's tests run it, so that what
 // passes on one storage behaves the same on the others, and it runs again
 // behind storage.WithPrefix, which must keep the backend's capabilities.
+// Backends in other modules, such as storage/gcsstore, run it too.
 package storagetest
 
 import (
