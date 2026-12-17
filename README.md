@@ -160,8 +160,10 @@ and either can append to a repository the other wrote.
   (`storage/httpstore`); R2 bindings and the Workers `fetch` API
   (`cfworker`); Google Cloud Storage through Google's SDK, with service
   accounts, workload identity and the other native credentials of
-  upstream's `gcs_storage` (`storage/gcsstore`, a module of its own, so
-  that the SDK stays out of this one). `storage.WithPrefix` roots any of
+  upstream's `gcs_storage` ([`storage/gcsstore`](storage/gcsstore)); and
+  Azure Blob Storage through Microsoft's SDK, with Microsoft Entra ID,
+  access keys and SAS tokens ([`storage/azurestore`](storage/azurestore)).
+  The cloud SDKs live in their own modules. `storage.WithPrefix` roots any of
   them at a prefix, keeping what it can do (writes, copies, modification
   times).
 - **Request attribution**, as in icechunk 2.3: every request names itself in
@@ -484,9 +486,8 @@ virtual ones once per byte range, inline ones once per manifest.
   with upstream's, network filesystems such as NFS are not supported for
   concurrent writers (nor tested here). Use object storage for anything
   shared. Taking turns on one directory works and is tested.
-- Azure is reachable only through plain HTTP access, not its native auth.
-  Requests through `storage/gcsstore` carry the SDK's `User-Agent`, not
-  the request attribution.
+- The SDK sets the `User-Agent` for requests through `storage/gcsstore`
+  and `storage/azurestore`.
 - Not decoded: storage transformers (Icechunk arrays are Zarr v3).
 - The JSON API (`serve`) encodes NaN/±Inf as `null`. The `/zarr/` endpoint
   and `format=binary` return exact bytes.
@@ -549,10 +550,10 @@ open an issue, which is worth doing for anything long-lived.
   service (native or the Worker) with icechunk-python reading the repository
   directly.
 - Storage backends: `storage/storagetest` checks memory, local files, the
-  S3 store (against a fake S3), GCS (against fake-gcs-server, in
-  Docker) and the R2 binding (workerd's, on Miniflare's local R2), each
-  directly and behind `WithPrefix`,
-  for the same answers to missing keys, ranges, conditional reads and
+  S3 store (against a fake S3), GCS (against fake-gcs-server), Azure Blob
+  Storage (against Azurite) and the R2 binding (workerd's, on Miniflare's
+  local R2), each directly and behind `WithPrefix`, for the same answers
+  to missing keys, ranges, conditional reads and
   writes, deletion, listing, copies and modification times. Memory compares
   `IfMatch` with an object's version and `IfUnmodifiedSince` with when it
   was written, as object stores do; local files have no ETag, as upstream's
@@ -648,8 +649,9 @@ compares with a live icechunk-python, with `ICECHUNK_STRICT=1`: `TestPython*`,
 `TestWriterScenariosLive`, the Go-writer checks and the S3 check against
 `moto_server`. Regenerating fixtures, re-recording, `check_http.py` and R2
 under `wrangler dev` stay manual.
-Another job tests the `storage/gcsstore` module against fake-gcs-server.
-Another tests the `examples/exergy-zarr` module.
+Separate jobs test `storage/gcsstore` against fake-gcs-server and
+`storage/azurestore` against Azurite. Another tests the
+`examples/exergy-zarr` module.
 Another runs the `cfworker` tests in workerd with Miniflare's local R2.
 [wasm-size](.github/workflows/wasm-size.yml) vets the Worker example and
 builds it with `examples/worker/build.sh`, recording the commit, Go version,

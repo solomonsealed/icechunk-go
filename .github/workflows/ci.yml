@@ -132,6 +132,29 @@ jobs:
       - run: go mod tidy -diff
       - run: go test -race ./...
 
+  azurestore:
+    # The Azure SDK lives in its own module. Tests use Azurite's local blob service.
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: storage/azurestore
+    env:
+      ICECHUNK_AZURITE_ENDPOINT: http://127.0.0.1:10000/devstoreaccount1
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: storage/azurestore/go.mod
+          cache-dependency-path: storage/azurestore/go.sum
+      # The SDK sends a newer API version than this Azurite release advertises.
+      - run: >-
+          docker run -d -p 127.0.0.1:10000:10000 mcr.microsoft.com/azure-storage/azurite:3.38.0
+          azurite-blob --blobHost 0.0.0.0 --inMemoryPersistence --skipApiVersionCheck --disableTelemetry
+      - run: curl -sS --retry 30 --retry-connrefused --retry-delay 1 -o /dev/null "$ICECHUNK_AZURITE_ENDPOINT"
+      - run: go vet ./...
+      - run: go mod tidy -diff
+      - run: go test -race ./...
+
   exergy-zarr:
     # examples/exergy-zarr is a module of its own, so that the Zarr library
     # it adapts, exergy-dev/zarr-go, stays out of this one.
