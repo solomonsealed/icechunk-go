@@ -1,0 +1,69 @@
+name: wasm-size
+
+# The size of the Worker's WebAssembly module, built by examples/worker/build.sh,
+# in the summary of each run on main, on version tags and on pull requests, so
+# that a reviewer sees how a change affects it. The script sets the target,
+# the flags and the compression; this reads them from its output.
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+# As in ci.yml: PR updates supersede older runs of the same PR.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  measure:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      # The example builds only for js/wasm, so ci.yml's go vet skips it.
+      - run: GOOS=js GOARCH=wasm go vet ./examples/worker
+      - name: Build and record the size
+        shell: bash
+        run: |
+          out=$(examples/worker/build.sh)
+          echo "$out"
+          build_re='^(GOOS=[^ ]+ GOARCH=[^ ]+) go build(.*) -o build/app\.wasm \.$'
+          size_re='^build/app\.wasm: ([0-9]+) bytes \(([0-9]+) bytes gzipped with (.+)\)$'
+          target='' flags='' raw='' gz='' compress=''
+          while IFS= read -r line; do
+            if [[ $line =~ $build_re ]]; then
+              target=${BASH_REMATCH[1]} flags=${BASH_REMATCH[2]# }
+            elif [[ $line =~ $size_re ]]; then
+              raw=${BASH_REMATCH[1]} gz=${BASH_REMATCH[2]} compress=${BASH_REMATCH[3]}
+            fi
+          done <<< "$out"
+          if [ -z "$target" ] || [ -z "$gz" ]; then
+            echo "::error::no build command or size in examples/worker/build.sh's output"
+            exit 1
+          fi
+          commit=$(git rev-parse HEAD)
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            # actions/checkout checks out GitHub's merge of the PR into its base.
+            mapfile -t parents < <(git cat-file -p HEAD | sed -n 's/^parent //p')
+            commit="$commit, the merge of ${parents[1]} into ${parents[0]}"
+          fi
+          goversion=$(go version | sed 's/^go version //')
+          {
+            echo "| \`examples/worker/build.sh\` | |"
+            echo "| --- | --- |"
+            echo "| Commit | $commit |"
+            echo "| Go | $goversion |"
+            echo "| Target | \`$target\` |"
+            echo "| Flags | \`$flags\` |"
+            echo "| \`build/app.wasm\` | $raw bytes |"
+            echo "| \`$compress\` | $gz bytes |"
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "::notice title=WASM size::build/app.wasm: $gz bytes gzipped ($raw raw) at ${GITHUB_SHA::7} with $goversion"
+      - name: The build adds no files to Git
+        run: test -z "$(git status --porcelain --untracked-files=all | tee /dev/stderr)"

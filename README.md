@@ -627,6 +627,10 @@ compares with a live icechunk-python, with `ICECHUNK_STRICT=1`: `TestPython*`,
 `moto_server`. Regenerating fixtures, re-recording, `check_http.py` and R2
 under `wrangler dev` stay manual.
 Another job tests the `storage/gcsstore` module against fake-gcs-server.
+[wasm-size](.github/workflows/wasm-size.yml) vets the Worker example and
+builds it with `examples/worker/build.sh`, recording the commit, Go version,
+target, flags and raw and gzipped size of `build/app.wasm` in the run's
+summary.
 
 ## License
 
