@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/solomonsealed/icechunk-go/storage/storagetest"
 	"github.com/solomonsealed/icechunk-go/storage"
+	"github.com/solomonsealed/icechunk-go/storage/storagetest"
 )
 
 func TestMemoryContract(t *testing.T) {
