@@ -80,11 +80,12 @@ func summarizeManifest(ctx context.Context, r *Repository, id ManifestID) (sum m
 // and kind as Repository.inspect_manifest counts them. It needs the
 // manifest decoder, so unlike the other comparisons with icechunk-python
 // (internal/conformance) it lives here and reads only the recorded answers
-// in testdata/oracle, never a live ICECHUNK_PYTHON.
+// in testdata/oracle, never a live ICECHUNK_PYTHON. internal/conformance
+// checks that every fixture's file is there.
 func TestPythonManifests(t *testing.T) {
 	files, _ := filepath.Glob("testdata/oracle/*.json.gz")
 	if len(files) == 0 {
-		t.Skip("no oracle files in testdata/oracle (run testdata/oracle/oracle.py)")
+		t.Fatal("no oracle files in testdata/oracle; record them with testdata/requirements.txt installed: python testdata/oracle/oracle.py")
 	}
 	slices.Sort(files)
 	for _, file := range files {

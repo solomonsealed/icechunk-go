@@ -26,6 +26,9 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+          # The newest patch, not whichever one the runner has cached: the size
+          # changes with the patch (865 bytes from go1.26.11 to go1.26.12).
+          check-latest: true
       # The example builds only for js/wasm, so ci.yml's go vet skips it.
       - run: GOOS=js GOARCH=wasm go vet ./examples/worker
       - name: Build and record the size

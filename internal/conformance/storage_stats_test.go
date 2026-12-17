@@ -32,20 +32,14 @@ func TestPythonChunkStorageStats(t *testing.T) {
 			t.Fatalf("recording with %s: %v\n%s", py, err, tail(stderr.String(), 4000))
 		}
 	}
-	raw, err := os.ReadFile(file)
+	recorded, err := readStorageStats(file)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var recorded map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &recorded); err != nil {
-		t.Fatal(err)
-	}
-	fixtures := 0
 	for _, name := range sortedKeys(recorded) {
 		if strings.HasPrefix(name, "_") {
 			continue
 		}
-		fixtures++
 		var fx struct {
 			Path  string          `json:"path"`
 			Stats json.RawMessage `json:"stats"`
@@ -82,7 +76,25 @@ func TestPythonChunkStorageStats(t *testing.T) {
 			})
 		})
 	}
-	if fixtures == 0 {
-		t.Fatal("no fixtures recorded")
+}
+
+// readStorageStats reads the chunk storage stats storage_stats.py recorded
+// in file, which must cover oracleFixtures.
+func readStorageStats(file string) (map[string]json.RawMessage, error) {
+	const record = "python testdata/oracle/storage_stats.py"
+	var recorded map[string]json.RawMessage
+	raw, err := os.ReadFile(file)
+	if err == nil {
+		err = json.Unmarshal(raw, &recorded)
 	}
+	if err != nil {
+		return nil, recordingError(file, "chunk storage stats", err, record)
+	}
+	var errs []error
+	for _, name := range oracleFixtures {
+		if _, ok := recorded[name]; !ok {
+			errs = append(errs, recordingError(file, "chunk storage stats of "+name, errors.New("not recorded"), record))
+		}
+	}
+	return recorded, errors.Join(errs...)
 }

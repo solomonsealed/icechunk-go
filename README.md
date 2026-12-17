@@ -77,6 +77,12 @@ reads and writes the encoded chunks of one array, bound to its node, as
 `icezarr.OpenArray` does. The `icechunk` package itself does not depend
 on zarr-go: programs that only need Icechunk, such as ones that read
 history or copy encoded chunks, do not build zarr-go's codecs in.
+[`examples/exergy-zarr`](examples/exergy-zarr) adapts `Session.Store()`
+for another Go library,
+[exergy-dev/zarr-go](https://pkg.go.dev/github.com/exergy-dev/zarr-go), in
+a module of its own. Its tests cover what such an adapter translates
+(missing keys, byte ranges, listing, creates, deletes) and compare its
+reads with `icezarr.OpenArray`'s.
 
 [`examples/go-writer`](examples/go-writer) is a complete program that
 appends a day of data per run, to a local directory or an R2 bucket. It is
@@ -206,7 +212,9 @@ and either can append to a repository the other wrote.
   upstream does, since future timestamps would block other writers.
 - Branches and tags: create, reset and delete, honouring the repository's
   status and feature flags. The ops log and everything else in the repo info
-  file are carried over byte-for-byte.
+  file are carried over byte-for-byte. `ResetBranchFrom` resets a branch
+  only if it is still at a given snapshot, as upstream's `reset_branch` with
+  `from_snapshot_id`, and otherwise fails with a `*ConflictError`.
 - Feature flags, as in icechunk 2.4: an operation the repository has
   switched off is refused as upstream refuses it, with a
   `*FeatureDisabledError` naming the flag (`errors.Is(err,
@@ -494,7 +502,9 @@ open an issue, which is worth doing for anything long-lived.
   layout-identical form first.
 - The tests that compare Go with upstream and icechunk-python, described
   below, live in `internal/conformance`; the rest sit next to the code they
-  test.
+  test. Without Python, they replay answers recorded from icechunk-python
+  and fail if one is missing, naming the command that records it
+  (`internal/conformance/recordings_test.go` lists them).
 - `testdata/upstream`: upstream's own on-disk compatibility fixtures. The tests
   assert the same facts as upstream's `test_can_read_old.py`.
 - `testdata/generated`: repositories written by icechunk-python 2.4.2 (with
@@ -601,7 +611,14 @@ open an issue, which is worth doing for anything long-lived.
   documentation says how to run and record them and compare two records
   with `benchstat`.
 
+`./scripts/check` runs CI's offline Go checks from any working directory:
+`gofmt`, `go mod tidy -diff`, a check that the root package does not depend
+on zarr-go, `go vet` and `go test -race ./...`, which replays the recorded
+icechunk-python answers. It ignores any `go.work` and the variables below
+that start live comparisons, and changes no files.
+
 ```sh
+./scripts/check
 go test ./...
 python3.13 -m venv .venv && .venv/bin/pip install -r testdata/requirements.txt
 python testdata/generate.py                    # regenerate fixtures (icechunk, zarr, numpy)
@@ -621,16 +638,17 @@ GOOS=js GOARCH=wasm go test -exec "node $PWD/cfworker/testdata/workerd/exec.mjs"
 ```
 
 [CI](.github/workflows/ci.yml) runs on every push and pull request. It runs
-`go vet`, `gofmt`, `go mod tidy -diff`, `go test -race ./...` and each
-benchmark once on Linux and macOS, then the `cfworker` and
+`scripts/check` on Linux and the same checks as separate steps on macOS,
+each benchmark once on both, then the `cfworker` and
 `internal/conformance` tests under Node (as Workers run them), and the
 `js/wasm` and Windows builds. A separate job
 compares with a live icechunk-python, with `ICECHUNK_STRICT=1`: `TestPython*`,
 `TestWriterScenariosLive`, the Go-writer checks and the S3 check against
 `moto_server`. Regenerating fixtures, re-recording, `check_http.py` and R2
 under `wrangler dev` stay manual.
-Another job tests the `storage/gcsstore` module against fake-gcs-server,
-and another runs the `cfworker` tests in workerd with Miniflare's local R2.
+Another job tests the `storage/gcsstore` module against fake-gcs-server.
+Another tests the `examples/exergy-zarr` module.
+Another runs the `cfworker` tests in workerd with Miniflare's local R2.
 [wasm-size](.github/workflows/wasm-size.yml) vets the Worker example and
 builds it with `examples/worker/build.sh`, recording the commit, Go version,
 target, flags and raw and gzipped size of `build/app.wasm` in the run's

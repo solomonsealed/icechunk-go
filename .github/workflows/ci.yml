@@ -16,10 +16,27 @@ permissions:
   contents: read
 
 jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      # gofmt, go mod tidy, the root package's dependencies, go vet and the
+      # race tests, as contributors run them.
+      - run: ./scripts/check
+      # As in the test job: each benchmark once, cfworker and
+      # internal/conformance under Node, and the js/wasm and Windows builds.
+      - run: go test -run '^$' -bench . -benchtime 1x ./internal/bench
+      - run: GOOS=js GOARCH=wasm go test -exec "$(go env GOROOT)/lib/wasm/go_js_wasm_exec" ./cfworker ./internal/conformance
+      - run: GOOS=js GOARCH=wasm go build ./...
+      - run: GOOS=windows go build ./...
+
   test:
     strategy:
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
@@ -111,6 +128,23 @@ jobs:
           docker run -d -p 4443:4443 fsouza/fake-gcs-server:1.56.1
           -scheme http -port 4443 -public-host localhost:4443 -external-url http://localhost:4443
       - run: curl -sf --retry 30 --retry-connrefused --retry-delay 1 -o /dev/null http://localhost:4443/storage/v1/b
+      - run: go vet ./...
+      - run: go mod tidy -diff
+      - run: go test -race ./...
+
+  exergy-zarr:
+    # examples/exergy-zarr is a module of its own, so that the Zarr library
+    # it adapts, exergy-dev/zarr-go, stays out of this one.
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: examples/exergy-zarr
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: examples/exergy-zarr/go.mod
+          cache-dependency-path: examples/exergy-zarr/go.sum
       - run: go vet ./...
       - run: go mod tidy -diff
       - run: go test -race ./...

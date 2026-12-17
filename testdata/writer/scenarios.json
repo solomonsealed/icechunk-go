@@ -157,6 +157,34 @@
    {"op": "commit", "session": "m", "message": "after reset"}
   ]
  },
+ "reset_from": {
+  "description": "Resets given the snapshot the branch must be at (upstream's from_snapshot_id): a scratch branch lands on main while main is where the scratch branch started, and once main has moved every such reset is refused, before the target snapshot is checked, and changes nothing, so main keeps its newer commit.",
+  "steps": [
+   {"op": "open", "session": "s0", "branch": "main"},
+   {"op": "create_group", "session": "s0", "path": "/"},
+   {"op": "commit", "session": "s0", "message": "c1"},
+   {"op": "create_branch", "name": "scratch", "at": "c1"},
+   {"op": "open", "session": "s1", "branch": "scratch"},
+   {"op": "create_group", "session": "s1", "path": "/staged1"},
+   {"op": "commit", "session": "s1", "message": "staged 1"},
+   {"op": "reset_branch", "name": "main", "at": "staged 1", "from": "c1"},
+   {"op": "open", "session": "s2", "branch": "scratch"},
+   {"op": "create_group", "session": "s2", "path": "/staged2"},
+   {"op": "commit", "session": "s2", "message": "staged 2"},
+   {"op": "open", "session": "m", "branch": "main"},
+   {"op": "create_group", "session": "m", "path": "/newer"},
+   {"op": "commit", "session": "m", "message": "newer on main"},
+   {"op": "reset_branch", "name": "main", "at": "staged 2", "from": "staged 1"},
+   {"op": "reset_branch", "name": "main", "at": "missing snapshot", "from": "staged 1"},
+   {"op": "reset_branch", "name": "main", "at": "staged 2", "from": "missing snapshot"},
+   {"op": "reset_branch", "name": "main", "at": "missing snapshot", "from": "newer on main"},
+   {"op": "reset_branch", "name": "nope", "at": "staged 2", "from": "c1"},
+   {"op": "reset_branch", "name": "scratch", "at": "c1", "from": "staged 2"},
+   {"op": "open", "session": "m2", "branch": "main"},
+   {"op": "create_group", "session": "m2", "path": "/after"},
+   {"op": "commit", "session": "m2", "message": "after"}
+  ]
+ },
  "sessions": {
   "description": "Concurrent sessions on one branch: conflicts without rebase, rebases of disjoint changes (chunks, new and deleted nodes), and rebases that must fail (same chunk, chunks of an array whose metadata changed, chunks of a deleted array, metadata of a deleted group).",
   "steps": [
