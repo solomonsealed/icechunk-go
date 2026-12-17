@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# Usage: scripts/check
+#
+# Runs the offline Go checks of CI's verify job from any working directory:
+# gofmt, go mod tidy, the root package's dependencies, go vet and the tests
+# under the race detector. It changes no files.
+set -euo pipefail
+
+if (($#)); then
+  echo 'usage: scripts/check' >&2
+  exit 2
+fi
+
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+export GOWORK=off
+# Recorded answers only: these start the live comparisons (README.md).
+unset ICECHUNK_PYTHON ICECHUNK_STRICT ICECHUNK_GO_WRITE_DIR ICECHUNK_S3_ENDPOINT
+
+unformatted=$(gofmt -l .)
+if [[ -n "$unformatted" ]]; then
+  printf 'Run gofmt on these files\n%s\n' "$unformatted" >&2
+  exit 1
+fi
+
+go mod tidy -diff
+
+# The root package does not depend on zarr-go: icezarr does.
+deps=$(go list -deps .)
+if zarr=$(grep 'solomonsealed/zarr-go' <<<"$deps"); then
+  printf 'The root package depends on zarr-go, which only icezarr may import\n%s\n' "$zarr" >&2
+  exit 1
+fi
+
+go vet ./...
+# Includes the replay of the recorded icechunk-python answers
+# (internal/conformance). The decoder comparisons of the root package
+# take minutes under -race, near the default 10m timeout.
+go test -race -timeout 30m ./...

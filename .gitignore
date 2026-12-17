@@ -10,3 +10,7 @@ node_modules/
 
 # Python environment for the testdata tooling (testdata/requirements.txt)
 .venv/
+
+# Local Go workspaces; scripts/check and CI build with go.mod alone
+/go.work
+/go.work.sum

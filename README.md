@@ -600,7 +600,14 @@ open an issue, which is worth doing for anything long-lived.
   documentation says how to run and record them and compare two records
   with `benchstat`.
 
+`./scripts/check` runs CI's offline Go checks from any working directory:
+`gofmt`, `go mod tidy -diff`, a check that the root package does not depend
+on zarr-go, `go vet` and `go test -race ./...`, which replays the recorded
+icechunk-python answers. It ignores any `go.work` and the variables below
+that start live comparisons, and changes no files.
+
 ```sh
+./scripts/check
 go test ./...
 python3.13 -m venv .venv && .venv/bin/pip install -r testdata/requirements.txt
 python testdata/generate.py                    # regenerate fixtures (icechunk, zarr, numpy)
@@ -618,8 +625,8 @@ python testdata/check_s3_objects.py http://localhost:5555 icechunk-check
 ```
 
 [CI](.github/workflows/ci.yml) runs on every push and pull request. It runs
-`go vet`, `gofmt`, `go mod tidy -diff`, `go test -race ./...` and each
-benchmark once on Linux and macOS, then the `cfworker` and
+`scripts/check` on Linux and the same checks as separate steps on macOS,
+each benchmark once on both, then the `cfworker` and
 `internal/conformance` tests under Node (as Workers run them), and the
 `js/wasm` and Windows builds. A separate job
 compares with a live icechunk-python, with `ICECHUNK_STRICT=1`: `TestPython*`,
