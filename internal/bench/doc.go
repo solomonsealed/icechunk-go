@@ -13,7 +13,9 @@
 //   - BenchmarkConcurrentCommits: commit from several sessions at once,
 //     with disjoint and overlapping writes.
 //   - BenchmarkReadRegion: read a region into Go values: an NDArray, a new
-//     slice, or a slice reused across reads.
+//     slice, a slice reused across reads, or one decoded chunk at a time.
+//     The stream consumes the entire selection and releases each chunk before
+//     continuing. B/op and allocs/op measure cumulative allocations per read.
 //
 // Besides time and allocations, they report the storage requests and bytes
 // per operation: reqs/op and get-B/op for reads; chunk-B/op, manifest-B/op

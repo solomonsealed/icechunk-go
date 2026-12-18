@@ -340,7 +340,8 @@ func rebaseAttempts(b *testing.B, s *icechunk.Session) int64 {
 // 1024 × 1024 in chunks of 128 × 128, through an array opened once: into
 // an NDArray (Read), converted to a []float32 (Read+Convert), into a new
 // []float32 (ReadSlice) and into one reused across operations (ReadInto).
-// Streaming decoded chunks waits for zarr-go to have it (zarr-go#45).
+// StreamChunks consumes the same region, counting decoded bytes as each
+// chunk arrives and releasing each chunk before continuing.
 func BenchmarkReadRegion(b *testing.B) {
 	ctx := context.Background()
 	st := newCounted()
@@ -395,6 +396,22 @@ func BenchmarkReadRegion(b *testing.B) {
 		b.ReportAllocs()
 		for b.Loop() {
 			must(b, zarr.ReadInto(ctx, arr, start, count, dst))
+		}
+		st.report(b)
+	})
+	b.Run("StreamChunks", func(b *testing.B) {
+		wantBytes := int(count[0]*count[1]) * arr.DataType().Size
+		st.reset()
+		b.ReportAllocs()
+		for b.Loop() {
+			decodedBytes := 0
+			for chunk, err := range arr.StreamChunks(ctx, start, count) {
+				must(b, err)
+				decodedBytes += len(chunk.Values.Data)
+			}
+			if decodedBytes != wantBytes {
+				b.Fatalf("decoded %d bytes, want %d", decodedBytes, wantBytes)
+			}
 		}
 		st.report(b)
 	})
