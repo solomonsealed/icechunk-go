@@ -31,7 +31,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/bits"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -326,13 +328,20 @@ func (s *Service) array(ctx context.Context, path string, q url.Values) (*Respon
 	if err != nil {
 		return nil, badRequest("%v", err)
 	}
-	n := uint64(1)
-	for _, c := range shape {
-		n *= c
-	}
 	limit := s.MaxElements
 	if limit == 0 {
 		limit = 4 << 20
+	}
+	n := uint64(0)
+	if !slices.Contains(shape, 0) {
+		n = 1
+		for _, c := range shape {
+			hi, lo := bits.Mul64(n, c)
+			if hi != 0 {
+				return nil, badRequest("selection has more than the limit of %d elements; narrow it with ?slice=", limit)
+			}
+			n = lo
+		}
 	}
 	if n > limit {
 		return nil, badRequest("selection has %d elements, more than the limit of %d; narrow it with ?slice=", n, limit)
