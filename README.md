@@ -440,7 +440,10 @@ virtual ones once per byte range, inline ones once per manifest.
   the syntax both accept. Rules with a split size of 0, which upstream
   stores but cannot commit with, are refused.
 - Rebase conflict detection is coarse: any commit that touched the same
-  chunk, or changed or deleted the same node, conflicts.
+  chunk, or changed or deleted the same node, conflicts. Deleting a node
+  also conflicts with a commit that created a node below it, whichever
+  commits first. icechunk-python 2.4.2 rebases both and leaves the new node
+  without its parent.
 - Metadata files are not verified as upstream verifies them, with the
   flatbuffers verifier, when it loads one. Here a file is refused when it is
   loaded (`ErrFormat`) if any of its tables lacks a field its schema

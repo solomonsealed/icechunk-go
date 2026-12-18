@@ -676,24 +676,43 @@ func (s *Session) buildCommit(ctx context.Context, base *Snapshot, message strin
 	// NewNodeInInvalidGroup, no ancestor may be an array in the snapshot
 	// rebased onto, whatever this session did to it; a session that is not
 	// rebasing commits nodes below an array, as upstream's store creates
-	// them. And a parent group that existed when the session started must
-	// not have been deleted by a concurrent commit.
+	// them. And an ancestor that existed when the session started must not
+	// have been deleted (or replaced) by a concurrent commit.
 	rebasing := base != s.snap
-	final := make(map[string]*Node, len(nodes))
-	for _, n := range nodes {
-		final[n.Path] = n
-	}
 	for path := range cs.newNodes {
 		for _, anc := range ancestors(path) {
-			if bn, ok := byPath[anc]; ok && rebasing && bn.Type != GroupNode {
+			bn, inBase := byPath[anc]
+			if inBase && rebasing && bn.Type != GroupNode {
 				return nil, conflict(fmt.Sprintf("cannot create %s: %s is an array", path, anc))
 			}
-			if _, ok := final[anc]; ok {
+			if !rebasing {
 				continue
 			}
-			if on, err := s.snap.Node(anc); err == nil && on.Type == GroupNode {
-				if _, deletedByUs := cs.deleted[on.ID]; !deletedByUs {
-					return nil, conflict(fmt.Sprintf("cannot create %s: its parent group %s was deleted", path, anc))
+			if on, err := s.snap.Node(anc); err == nil {
+				if _, deletedByUs := cs.deleted[on.ID]; !deletedByUs && (!inBase || bn.ID != on.ID) {
+					return nil, conflict(fmt.Sprintf("cannot create %s: %s was deleted", path, anc))
+				}
+			}
+		}
+	}
+	// The other way round, a node this session deleted must not have gained
+	// a descendant in a concurrent commit, which committing the delete would
+	// leave without its parent. Upstream's ConflictDetector misses both.
+	// Deleting a node deletes every node below it that the session sees, so
+	// a node of the snapshot rebased onto that is below a deleted node but
+	// not deleted itself is new.
+	if rebasing && len(cs.deleted) > 0 {
+		deletedPaths := make(map[string]bool, len(cs.deleted))
+		for _, n := range cs.deleted {
+			deletedPaths[n.Path] = true
+		}
+		for _, bn := range baseNodes {
+			if _, deleted := cs.deleted[bn.ID]; deleted {
+				continue
+			}
+			for _, anc := range ancestors(bn.Path) {
+				if deletedPaths[anc] {
+					return nil, conflict(fmt.Sprintf("cannot delete %s: a concurrent commit created %s", anc, bn.Path))
 				}
 			}
 		}
