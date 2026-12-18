@@ -178,7 +178,13 @@ and either can append to a repository the other wrote.
   `ErrMetadataTooLarge`. zstd can expand a file more than 30,000 times, so
   set it where repositories are not trusted or memory is short (the example
   Worker sets 64 MiB). As upstream, a dictionary-compressed virtual chunk
-  location of more than 1,024 bytes is refused.
+  location of more than 1,024 bytes is refused. The FlexBuffers in those
+  files (the repository config, and snapshot and repository metadata) can
+  point many times at one vector or map, and so decode to far more than
+  they hold. Here one that decodes to more than its own size is refused with
+  `ErrFormat`, limit or not. Shared keys and strings count once, so the
+  FlexBuffers that upstream writes are read. The limit therefore bounds what
+  they decode to as well.
 - **An HTTP service** (`serve`): JSON API plus a read-only Zarr store, so
   zarr-python, zarrita.js and similar clients can read a repository through a
   Worker, and optional token-protected endpoints that create and write arrays.

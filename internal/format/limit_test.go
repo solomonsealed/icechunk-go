@@ -2,12 +2,16 @@ package format
 
 import (
 	"bytes"
+	"encoding/binary"
 	"errors"
+	"fmt"
 	"io/fs"
 	"math/rand"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -684,4 +688,219 @@ func TestDecompressLimitOnShortDeclaredFrames(t *testing.T) {
 			t.Errorf("%s: it declares %d KiB and failing on it allocated %d KiB", name, c.declared>>10, got>>10)
 		}
 	}
+}
+
+// flexBuilder lays out a FlexBuffer by hand, with 4-byte slots, so that
+// tests can share what EncodeFlexBuffer never does.
+type flexBuilder struct{ buf []byte }
+
+func (b *flexBuilder) u32(v int) { b.buf = binary.LittleEndian.AppendUint32(b.buf, uint32(v)) }
+
+func (b *flexBuilder) align() {
+	for len(b.buf)%4 != 0 {
+		b.buf = append(b.buf, 0)
+	}
+}
+
+// offset writes a slot that points back at pos.
+func (b *flexBuilder) offset(pos int) { b.u32(len(b.buf) - pos) }
+
+// vector writes an untyped vector whose elements, of type typ, point at
+// targets, and returns where its elements start.
+func (b *flexBuilder) vector(typ int, targets []int) int {
+	b.align()
+	b.u32(len(targets))
+	data := len(b.buf)
+	for _, pos := range targets {
+		b.offset(pos)
+	}
+	for range targets {
+		b.buf = append(b.buf, byte(typ<<2|2))
+	}
+	return data
+}
+
+// root ends the buffer with its root, a value of type typ at pos.
+func (b *flexBuilder) root(typ, pos int) []byte {
+	b.align()
+	b.offset(pos)
+	return append(b.buf, byte(typ<<2|2), 4)
+}
+
+// sharedVectors is a FlexBuffer of `levels` untyped vectors of n elements
+// each. Every element of vector k points at vector k-1, so the buffer stores
+// each vector once while what it decodes to has n^levels leaves. Vector 0
+// holds n nulls. TestOpenRefusesSharedFlexBufferVectors has a copy.
+func sharedVectors(n, levels int) []byte {
+	var b flexBuilder
+	b.u32(n)
+	child := len(b.buf)
+	for range n {
+		b.u32(0)
+	}
+	b.buf = append(b.buf, make([]byte, n)...) // fbtNull
+	for range levels - 1 {
+		child = b.vector(fbtVector, slices.Repeat([]int{child}, n))
+	}
+	return b.root(fbtVector, child)
+}
+
+// sharedText is a vector of n elements of type typ (a string or a blob) that
+// all point at one of size bytes.
+func sharedText(typ, n, size int) []byte {
+	var b flexBuilder
+	b.u32(size)
+	data := len(b.buf)
+	b.buf = append(b.buf, bytes.Repeat([]byte("s"), size)...)
+	b.buf = append(b.buf, 0)
+	return b.root(fbtVector, b.vector(typ, slices.Repeat([]int{data}, n)))
+}
+
+// sharedKeys is a vector of maps that all have the same keys, and what it
+// decodes to. The maps share one vector of offsets to the keys, as
+// flexbuffers' SHARE_KEYS and SHARE_KEY_VECTORS write them.
+func sharedKeys(maps, keys int) ([]byte, []any) {
+	var b flexBuilder
+	var names []string
+	var keyPos []int
+	for j := range keys {
+		names = append(names, fmt.Sprintf("a key that every map shares, number %02d", j))
+		keyPos = append(keyPos, len(b.buf))
+		b.buf = append(append(b.buf, names[j]...), 0)
+	}
+	b.align()
+	b.u32(keys)
+	keyVector := len(b.buf)
+	for _, pos := range keyPos {
+		b.offset(pos)
+	}
+	var mapPos []int
+	var want []any
+	for i := range maps {
+		b.align()
+		b.offset(keyVector)
+		b.u32(4) // the width of the offsets to the keys
+		b.u32(keys)
+		mapPos = append(mapPos, len(b.buf))
+		m := map[string]any{}
+		for j := range keys {
+			b.u32(i*keys + j)
+			m[names[j]] = int64(i*keys + j)
+		}
+		for range keys {
+			b.buf = append(b.buf, fbtInt<<2|2)
+		}
+		want = append(want, m)
+	}
+	return b.root(fbtVector, b.vector(fbtMap, mapPos)), want
+}
+
+// A FlexBuffer is refused once it decodes to more than it holds, which only
+// offsets that share a vector make it do, before the decoder allocates what
+// the shared vector decodes to each time. Five levels of 20 elements would
+// be 3,200,000 values from 526 bytes, and seven levels 1,280,000,000 (#83,
+// from the 17 December 2026 audit).
+func TestFlexBufferSharedVectors(t *testing.T) {
+	if v, err := DecodeFlexBuffer(sharedVectors(20, 1)); err != nil || len(v.([]any)) != 20 {
+		t.Fatalf("one vector of 20 nulls: %v, %v", v, err)
+	}
+	for levels := 2; levels <= 7; levels++ {
+		buf := sharedVectors(20, levels)
+		for name, decode := range map[string]func([]byte) (any, error){"DecodeFlexBuffer": DecodeFlexBuffer, "FlexTypes": FlexTypes} {
+			var v any
+			var err error
+			got := allocated(func() { v, err = decode(buf) })
+			// Fatal: a decoder that accepts these would take seven levels to
+			// tens of gigabytes.
+			if !errors.Is(err, ErrFormat) || !strings.Contains(err.Error(), "decodes to more than it holds") || v != nil {
+				t.Fatalf("%s of %d levels (%d bytes): %v: want ErrFormat", name, levels, len(buf), err)
+			}
+			// Measured: under 3 KiB.
+			if got > 16<<10 {
+				t.Errorf("%s of %d levels (%d bytes): refusing it allocated %d bytes", name, levels, len(buf), got)
+			}
+		}
+	}
+}
+
+// Writers share keys, the vectors of offsets to them, and strings: those
+// decode once each, however many offsets share them. A blob is a slice of
+// its own each time it is decoded, so a shared one counts each time.
+func TestFlexBufferSharedKeysAndStrings(t *testing.T) {
+	buf, want := sharedKeys(100, 8)
+	got, err := DecodeFlexBuffer(buf)
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("100 maps with 8 shared keys: %v", err)
+	}
+	if keys := 100 * 8 * len("a key that every map shares, number 00"); keys <= len(buf) {
+		t.Fatalf("the keys decode to %d bytes, no more than the %d of the buffer", keys, len(buf))
+	}
+
+	buf = sharedText(fbtString, 100, 200)
+	if 100*200 <= len(buf) {
+		t.Fatalf("the strings decode to %d bytes, no more than the %d of the buffer", 100*200, len(buf))
+	}
+	v, err := DecodeFlexBuffer(buf)
+	if err != nil {
+		t.Fatalf("100 offsets to one string: %v", err)
+	}
+	s := strings.Repeat("s", 200)
+	if !reflect.DeepEqual(v, slices.Repeat([]any{s}, 100)) {
+		t.Errorf("100 offsets to one string: %v", v)
+	}
+
+	if v, err := DecodeFlexBuffer(sharedText(fbtBlob, 100, 200)); !errors.Is(err, ErrFormat) || v != nil {
+		t.Errorf("100 offsets to one blob: %v: want ErrFormat", err)
+	}
+}
+
+// Whatever it is given, the decoder fails or returns at most a value for
+// each byte of the buffer, and FlexTypes fails with it.
+func FuzzDecodeFlexBuffer(f *testing.F) {
+	for _, v := range []any{
+		nil, true, int64(-7), uint64(1 << 63), 0.25, "héllo", []byte{1, 2, 3}, []any{},
+		map[string]any{"author": "go", "n": 42, "nested": map[string]any{"list": []any{1, "two", 3.5, false, nil}}},
+	} {
+		buf, err := EncodeFlexBuffer(v)
+		if err != nil {
+			f.Fatal(err)
+		}
+		f.Add(buf)
+	}
+	keys, _ := sharedKeys(3, 2)
+	f.Add(keys)
+	f.Add(sharedText(fbtString, 3, 5))
+	f.Add(sharedText(fbtBlob, 3, 5))
+	f.Add(sharedVectors(3, 1))
+	f.Add(sharedVectors(3, 3))
+	f.Fuzz(func(t *testing.T, buf []byte) {
+		v, err := DecodeFlexBuffer(buf)
+		if _, typesErr := FlexTypes(buf); (err == nil) != (typesErr == nil) {
+			t.Fatalf("DecodeFlexBuffer: %v; FlexTypes: %v", err, typesErr)
+		}
+		if err != nil {
+			return
+		}
+		values, blobs := 0, 0
+		var walk func(any)
+		walk = func(x any) {
+			values++
+			switch x := x.(type) {
+			case []any:
+				for _, e := range x {
+					walk(e)
+				}
+			case map[string]any:
+				for _, e := range x {
+					walk(e)
+				}
+			case []byte:
+				blobs += len(x)
+			}
+		}
+		walk(v)
+		if values > len(buf)+1 || blobs > len(buf) {
+			t.Fatalf("%d bytes decode to %d values and %d bytes of blobs", len(buf), values, blobs)
+		}
+	})
 }
