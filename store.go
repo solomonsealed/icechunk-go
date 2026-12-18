@@ -385,12 +385,11 @@ func (st *Store) Set(ctx context.Context, key string, value []byte) error {
 // SetIfNotExists writes a value as Set does, but only if key has none: a
 // zarr.json key where no group or array is, or a chunk key whose chunk
 // was never written, or was deleted. Otherwise it leaves the value as it
-// is. It
-// returns nil either way, as upstream's set_if_not_exists does, and fails
-// only where Set would. Within the session, looking the key up and
-// writing it are one step with respect to every other write: zarr-python
-// creates missing parent groups with it, so that a group created at the
-// same time is kept.
+// is. It returns nil either way, as upstream's set_if_not_exists does, and
+// fails only where Set would: like Set, it stores a zarr.json below an
+// array. Within the session, looking the key up and writing it are one
+// step with respect to every other write: zarr-python creates missing
+// parent groups with it, so that a group created at the same time is kept.
 func (st *Store) SetIfNotExists(ctx context.Context, key string, value []byte) error {
 	k, err := parseKey(key)
 	if err != nil {
@@ -403,8 +402,8 @@ func (st *Store) SetIfNotExists(ctx context.Context, key string, value []byte) e
 }
 
 // setMetadataIfAbsent creates the node that zarrJSON describes at path,
-// as SetMetadata does, unless a node is there, under one hold of the
-// session's lock.
+// as SetMetadata does (below an array too), unless a node is there, under
+// one hold of the session's lock.
 func (s *Session) setMetadataIfAbsent(path string, zarrJSON []byte) error {
 	if _, err := s.writable(); err != nil {
 		return err
@@ -420,11 +419,6 @@ func (s *Session) setMetadataIfAbsent(path string, zarrJSON []byte) error {
 	typ, edit, err := parseNodeMetadata(zarrJSON)
 	if err != nil {
 		return err
-	}
-	for _, anc := range ancestors(path) {
-		if an, err := s.nodeLocked(anc); err == nil && an.Type != GroupNode {
-			return fmt.Errorf("%w: cannot create %s inside array %s", ErrAlreadyExists, path, anc)
-		}
 	}
 	s.gen++
 	n := &Node{ID: randomNodeID(), Path: path, Type: typ, ZarrMetadata: append([]byte(nil), zarrJSON...)}
