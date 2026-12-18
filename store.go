@@ -134,6 +134,8 @@ func (st *Store) Exists(ctx context.Context, key string) (bool, error) {
 
 // ListDir lists the immediate children (keys and prefixes) under prefix,
 // sorted. For an array this is always ["c", "zarr.json"], as upstream does.
+// For a prefix inside an array's chunk keys ("a/c", or "c" for an array at
+// the root) it is the next segment of the keys below it.
 func (st *Store) ListDir(ctx context.Context, prefix string) ([]string, error) {
 	prefix = strings.Trim(prefix, "/")
 	path, err := normalizePath(prefix)
@@ -166,9 +168,11 @@ func (st *Store) ListDir(ctx context.Context, prefix string) ([]string, error) {
 		return nil, err
 	}
 
-	// Not a node: maybe a prefix inside an array's chunk keys ("a/c/0").
+	// Not a node: maybe a prefix inside an array's chunk keys ("a/c/0", or
+	// "c/0" of an array at the root). As upstream, the closest ancestor
+	// there is decides, the root included.
 	segs := strings.Split(prefix, "/")
-	for i := len(segs) - 1; i >= 1; i-- {
+	for i := len(segs) - 1; i >= 0; i-- {
 		anc, err := st.s.node("/" + strings.Join(segs[:i], "/"))
 		if err != nil {
 			continue
