@@ -645,8 +645,8 @@ func TestReadsDuringCommit(t *testing.T) {
 	}
 }
 
-// A new node must not end up under an array, or under a parent group that
-// a concurrent commit deleted.
+// A new node must not end up under an array, or under a node that a
+// concurrent commit deleted, whichever of the two commits first.
 func TestRebaseRejectsInvalidParents(t *testing.T) {
 	ctx := context.Background()
 	repo, _ := icechunk.Create(ctx, storage.NewMemory(nil), nil)
@@ -680,6 +680,199 @@ func TestRebaseRejectsInvalidParents(t *testing.T) {
 	}
 	if err := d.SetChunk(ctx, "/g", []uint32{0}, nil); err == nil {
 		t.Error("empty chunk accepted")
+	}
+
+	// One session deletes a node and another creates a node below it.
+	// Whichever commits first, the other's rebase is a conflict: it would
+	// leave the new node without its parent, or below a group that replaced
+	// it (#82). Changes elsewhere still rebase. icechunk-python 2.4.2
+	// (testdata/requirements.txt) commits every one of these rebases, in
+	// both orders, with rebase_with=ConflictDetector().
+	group := []byte(`{"zarr_format":3,"node_type":"group","attributes":{}}`)
+	createArray := func(path string) func(*icechunk.Session) error {
+		return func(s *icechunk.Session) error {
+			if err := s.CreateNode(ctx, path, int32Array([]uint64{2}, []uint64{2})); err != nil {
+				return err
+			}
+			return s.SetChunk(ctx, path, []uint32{0}, int32Bytes(7, 8))
+		}
+	}
+	deleteNode := func(path string) func(*icechunk.Session) error {
+		return func(s *icechunk.Session) error { return s.DeleteNode(ctx, path) }
+	}
+	for _, tc := range []struct {
+		name           string
+		delete, create func(*icechunk.Session) error
+		want           []string // nil: the second commit conflicts
+	}{
+		{name: "array below a deleted group", delete: deleteNode("/g"), create: createArray("/g/child")},
+		{name: "group below a deleted group", delete: deleteNode("/g"),
+			create: func(s *icechunk.Session) error { return s.CreateGroup(ctx, "/g/child", nil) }},
+		{name: "array below a group in a deleted group", delete: deleteNode("/g"), create: createArray("/g/sub/leaf")},
+		{name: "new groups below a deleted group", delete: deleteNode("/g"),
+			create: func(s *icechunk.Session) error { return s.CreateGroup(ctx, "/g/new/deeper", nil) }},
+		{name: "array below a deleted group in a group", delete: deleteNode("/g/sub"), create: createArray("/g/sub/leaf")},
+		{name: "group below a deleted array", delete: deleteNode("/a"),
+			create: func(s *icechunk.Session) error { return s.SetMetadata(ctx, "/a/x", group) }},
+		{name: "array below a replaced group",
+			delete: func(s *icechunk.Session) error {
+				if err := s.DeleteNode(ctx, "/g"); err != nil {
+					return err
+				}
+				return s.CreateGroup(ctx, "/g", nil)
+			},
+			create: createArray("/g/child")},
+		{name: "array below the deleted root", delete: deleteNode("/"), create: createArray("/h/child")},
+		{name: "array in another group", delete: deleteNode("/g"), create: createArray("/h/child"),
+			want: []string{"/", "/a", "/h", "/h/child"}},
+		{name: "array at a path that starts with the deleted one", delete: deleteNode("/g"), create: createArray("/gx"),
+			want: []string{"/", "/a", "/gx", "/h"}},
+		{name: "array beside a deleted group", delete: deleteNode("/g/sub"), create: createArray("/g/other"),
+			want: []string{"/", "/a", "/g", "/g/other", "/h"}},
+	} {
+		for _, deleteFirst := range []bool{false, true} {
+			order := "create commits first"
+			if deleteFirst {
+				order = "delete commits first"
+			}
+			t.Run(tc.name+"/"+order, func(t *testing.T) {
+				repo, _ := icechunk.Create(ctx, storage.NewMemory(nil), nil)
+				s, _ := repo.WritableSession(ctx, "main")
+				for _, p := range []string{"/g/sub", "/h"} {
+					if err := s.CreateGroup(ctx, p, nil); err != nil {
+						t.Fatal(err)
+					}
+				}
+				for _, p := range []string{"/g/sub/arr", "/a"} {
+					if err := createArray(p)(s); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if _, err := s.Commit(ctx, "base", nil); err != nil {
+					t.Fatal(err)
+				}
+				del, _ := repo.WritableSession(ctx, "main")
+				cre, _ := repo.WritableSession(ctx, "main")
+				if err := tc.delete(del); err != nil {
+					t.Fatal(err)
+				}
+				if err := tc.create(cre); err != nil {
+					t.Fatal(err)
+				}
+				first, second := cre, del
+				if deleteFirst {
+					first, second = del, cre
+				}
+				firstID, err := first.Commit(ctx, "first", nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				_, err = second.Commit(ctx, "second", &icechunk.CommitOptions{Rebase: true})
+				if tc.want == nil {
+					if !errors.Is(err, icechunk.ErrConflict) {
+						t.Fatalf("rebase: %v, want a conflict", err)
+					}
+					if tip, _ := repo.LookupBranch(ctx, "main"); tip != firstID {
+						t.Errorf("main is at %s, not at the first commit %s", tip, firstID)
+					}
+					return
+				}
+				if err != nil {
+					t.Fatalf("rebase: %v", err)
+				}
+				r, _ := repo.ReadonlySession(ctx, icechunk.AtBranch("main"))
+				if got := nodePaths(t, r); !slices.Equal(got, tc.want) {
+					t.Errorf("main holds %v, want %v", got, tc.want)
+				}
+			})
+		}
+	}
+}
+
+// nodePaths returns the paths of a session's nodes, sorted.
+func nodePaths(t *testing.T, s *icechunk.Session) []string {
+	t.Helper()
+	nodes, err := s.Nodes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var paths []string
+	for _, n := range nodes {
+		paths = append(paths, n.Path)
+	}
+	return paths
+}
+
+// Session a deletes group /g while session b, from the same snapshot,
+// creates the array /g/child and commits first. Committing a's delete with
+// rebase is a conflict: it would leave /g/child in a snapshot without /g,
+// and a group created at /g later would list the array again (#82, from
+// the 17 December 2026 audit). TestRebaseRejectsInvalidParents covers the
+// other order and the other kinds of node.
+//
+// icechunk-python 2.4.2 (testdata/requirements.txt) commits a's delete with
+// rebase_with=ConflictDetector(): main then holds the keys zarr.json and
+// g/child/zarr.json, without g/zarr.json. It also commits b's create when
+// the delete commits first, with the same result.
+func TestRebaseDeleteGroupConflictsWithConcurrentChild(t *testing.T) {
+	ctx := context.Background()
+	repo, err := icechunk.Create(ctx, storage.NewMemory(nil), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, _ := repo.WritableSession(ctx, "main")
+	if err := s.CreateGroup(ctx, "/g", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Commit(ctx, "group", nil); err != nil {
+		t.Fatal(err)
+	}
+
+	a, _ := repo.WritableSession(ctx, "main")
+	b, _ := repo.WritableSession(ctx, "main")
+	if err := a.DeleteNode(ctx, "/g"); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.SetMetadata(ctx, "/g/child", int32Array([]uint64{2}, []uint64{2})); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.SetChunk(ctx, "/g/child", []uint32{0}, int32Bytes(7, 8)); err != nil {
+		t.Fatal(err)
+	}
+	bID, err := b.Commit(ctx, "b: create /g/child", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Commit(ctx, "a: delete /g", &icechunk.CommitOptions{Rebase: true}); !errors.Is(err, icechunk.ErrConflict) {
+		t.Fatalf("a.Commit with rebase: %v, want a conflict", err)
+	}
+
+	if tip, _ := repo.LookupBranch(ctx, "main"); tip != bID {
+		t.Errorf("main is at %s, not at b's commit %s", tip, bID)
+	}
+	r, _ := repo.ReadonlySession(ctx, icechunk.AtBranch("main"))
+	if got, want := nodePaths(t, r), []string{"/", "/g", "/g/child"}; !slices.Equal(got, want) {
+		t.Errorf("main holds %v, want %v", got, want)
+	}
+	if got := readInt32s(t, r, "/g/child"); !slices.Equal(got, []int32{7, 8}) {
+		t.Errorf("/g/child reads %v, want [7 8]", got)
+	}
+
+	// Retried from b's commit, the delete takes /g/child with it, and a
+	// group created at /g afterwards is empty.
+	w, _ := repo.WritableSession(ctx, "main")
+	if err := w.DeleteNode(ctx, "/g"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Commit(ctx, "delete /g", nil); err != nil {
+		t.Fatal(err)
+	}
+	w, _ = repo.WritableSession(ctx, "main")
+	if err := w.CreateGroup(ctx, "/g", nil); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := w.Store().ListDir(ctx, "g"); err != nil || !slices.Equal(got, []string{"zarr.json"}) {
+		t.Errorf("a new group /g lists %v (%v), want [zarr.json]", got, err)
 	}
 }
 
