@@ -653,6 +653,8 @@ Separate jobs test `storage/gcsstore` against fake-gcs-server and
 `storage/azurestore` against Azurite. Another tests the
 `examples/exergy-zarr` module.
 Another runs the `cfworker` tests in workerd with Miniflare's local R2.
+The same storage contract also runs under Node with a paginated fake R2
+binding that supports the injected write failures in the retry tests.
 [wasm-size](.github/workflows/wasm-size.yml) vets the Worker example and
 builds it with `examples/worker/build.sh`, recording the commit, Go version,
 target, flags and raw and gzipped size of `build/app.wasm` in the run's

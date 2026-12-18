@@ -9,52 +9,112 @@ package cfworker
 import (
 	"context"
 	"errors"
+	"slices"
+	"strconv"
 	"strings"
 	"syscall/js"
 	"testing"
 
 	"github.com/solomonsealed/icechunk-go/storage"
+	"github.com/solomonsealed/icechunk-go/storage/storagetest"
 )
 
-// fakeR2 is an R2 bucket binding: put stores objects with their custom
-// metadata and records the options it gets; fault makes the next put fail:
+type fakeObject struct {
+	metadata js.Value
+	data     []byte
+}
+
+// fakeR2 implements the R2 binding methods used by R2. Its conditions,
+// range results and pagination follow the Workers R2 API reference.
+// Put records its options, and fault makes the next put fail:
 // "null" answers null without storing (a failed condition), "store-null"
 // stores and answers null (a retried write tripping its own condition),
 // "store-throw" stores and rejects (a lost response), "throw" rejects.
 type fakeR2 struct {
-	objects map[string]js.Value // key -> {etag, customMetadata}
-	lastPut js.Value            // the options of the last put
+	objects map[string]fakeObject
+	lastPut js.Value // the options of the last put
 	fault   string
 	n       int
 	binding js.Value
 }
 
-func newFakeR2() *fakeR2 {
-	f := &fakeR2{objects: map[string]js.Value{}}
+func newFakeR2(t *testing.T) *fakeR2 {
+	f := &fakeR2{objects: map[string]fakeObject{}}
 	resolve := func(v any) js.Value { return jsPromise.Call("resolve", v) }
+	reject := func(message string) js.Value {
+		return jsPromise.Call("reject", js.Global().Get("Error").New(message))
+	}
 	f.binding = jsObject.New()
-	f.binding.Set("get", js.FuncOf(func(js.Value, []js.Value) any { return resolve(js.Null()) }))
-	f.binding.Set("head", js.FuncOf(func(_ js.Value, args []js.Value) any {
+	bind := func(method string, handler func(js.Value, []js.Value) any) {
+		fn := js.FuncOf(handler)
+		f.binding.Set(method, fn)
+		t.Cleanup(fn.Release)
+	}
+	bind("get", func(_ js.Value, args []js.Value) any {
+		obj, exists := f.objects[args[0].String()]
+		if !exists {
+			return resolve(js.Null())
+		}
+		data := obj.data
+		if len(args) > 1 {
+			opts := args[1]
+			if c := opts.Get("onlyIf"); !c.IsUndefined() {
+				if tag := c.Get("etagMatches"); !tag.IsUndefined() && tag.String() != obj.metadata.Get("etag").String() {
+					return resolve(obj.metadata)
+				}
+				if before := c.Get("uploadedBefore"); !before.IsUndefined() &&
+					obj.metadata.Get("uploaded").Call("getTime").Float() >= before.Call("getTime").Float() {
+					return resolve(obj.metadata)
+				}
+			}
+			if r := opts.Get("range"); !r.IsUndefined() {
+				offset, length := r.Get("offset").Int(), r.Get("length").Int()
+				if offset < 0 || offset >= len(data) || length <= 0 {
+					return reject("The requested range is not satisfiable (10039)")
+				}
+				data = data[offset : offset+min(length, len(data)-offset)]
+			}
+		}
+		// Response supplies a new ArrayBuffer on arrayBuffer(), just as
+		// a successful R2 get does. The stored metadata has no body.
+		body := js.Global().Get("Response").New(toUint8Array(data))
+		return resolve(jsObject.Call("assign", body, obj.metadata))
+	})
+	bind("head", func(_ js.Value, args []js.Value) any {
 		if o, ok := f.objects[args[0].String()]; ok {
-			return resolve(o)
+			return resolve(o.metadata)
 		}
 		return resolve(js.Null())
-	}))
-	f.binding.Set("put", js.FuncOf(func(_ js.Value, args []js.Value) any {
+	})
+	bind("put", func(_ js.Value, args []js.Value) any {
 		key, opts := args[0].String(), args[2]
 		f.lastPut = opts
 		fault := f.fault
 		f.fault = ""
+		if h := opts.Get("onlyIf"); !h.IsUndefined() {
+			obj, exists := f.objects[key]
+			if h.Call("get", "if-none-match").String() == "*" && exists {
+				return resolve(js.Null())
+			}
+			if tag := h.Call("get", "if-match"); !tag.IsNull() &&
+				(!exists || tag.String() != `"`+obj.metadata.Get("etag").String()+`"`) {
+				return resolve(js.Null())
+			}
+		}
 		store := func() js.Value {
 			f.n++
 			o := jsObject.New()
-			o.Set("etag", "e"+string(rune('0'+f.n)))
+			o.Set("key", key)
+			o.Set("etag", "e"+strconv.Itoa(f.n))
+			o.Set("uploaded", jsDate.New())
 			meta := jsObject.New()
 			if m := opts.Get("customMetadata"); m.Type() == js.TypeObject {
 				meta = jsObject.Call("assign", meta, m)
 			}
 			o.Set("customMetadata", meta)
-			f.objects[key] = o
+			data := make([]byte, args[1].Length())
+			js.CopyBytesToGo(data, args[1])
+			f.objects[key] = fakeObject{metadata: o, data: data}
 			return o
 		}
 		switch fault {
@@ -65,18 +125,52 @@ func newFakeR2() *fakeR2 {
 			return resolve(js.Null())
 		case "store-throw":
 			store()
-			return jsPromise.Call("reject", js.Global().Get("Error").New("network connection lost"))
+			return reject("network connection lost")
 		case "throw":
-			return jsPromise.Call("reject", js.Global().Get("Error").New("network connection lost"))
+			return reject("network connection lost")
 		}
 		return resolve(store())
-	}))
+	})
+	bind("delete", func(_ js.Value, args []js.Value) any {
+		delete(f.objects, args[0].String())
+		return resolve(js.Undefined())
+	})
+	bind("list", func(_ js.Value, args []js.Value) any {
+		opts := args[0]
+		prefix := opts.Get("prefix").String()
+		cursor := opts.Get("cursor")
+		var keys []string
+		for key := range f.objects {
+			if strings.HasPrefix(key, prefix) && (cursor.IsUndefined() || key > cursor.String()) {
+				keys = append(keys, key)
+			}
+		}
+		slices.Sort(keys)
+		// One object per page forces the contract's two-object listing
+		// to exercise the cursor and truncated flag.
+		page := jsObject.New()
+		objects := js.Global().Get("Array").New()
+		if len(keys) > 0 {
+			objects.Call("push", f.objects[keys[0]].metadata)
+		}
+		page.Set("objects", objects)
+		page.Set("truncated", len(keys) > 1)
+		if len(keys) > 1 {
+			page.Set("cursor", keys[0])
+		}
+		return resolve(page)
+	})
 	return f
+}
+
+func TestR2FakeContract(t *testing.T) {
+	f := newFakeR2(t)
+	storagetest.Run(t, NewR2(f.binding, ""), storagetest.Options{})
 }
 
 func TestR2PutStorageClassMetadataAndReadBack(t *testing.T) {
 	ctx := context.Background()
-	f := newFakeR2()
+	f := newFakeR2(t)
 	r := NewR2(f.binding, "repo")
 	opts := func(id string, o storage.PutOptions) *storage.PutOptions {
 		o.StorageClass = "InfrequentAccess"

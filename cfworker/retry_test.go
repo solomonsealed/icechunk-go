@@ -37,20 +37,20 @@ func TestR2RetriesThrottledCalls(t *testing.T) {
 	ctx := storage.WithRetries(context.Background(), storage.Retries{MaxTries: 4, InitialBackoff: time.Millisecond})
 	const tooMany = "put: Reduce your concurrent request rate for the same object. (10058)"
 
-	f := newFakeR2()
+	f := newFakeR2(t)
 	calls := throttlePuts(f, 2, tooMany, false)
 	if v, err := NewR2(f.binding, "repo").Put(ctx, "repo", []byte("one"), nil); err != nil || v != "e1" || *calls != 3 {
 		t.Errorf("put throttled twice: %q, %v after %d calls", v, err, *calls)
 	}
 
-	f = newFakeR2()
+	f = newFakeR2(t)
 	calls = throttlePuts(f, 100, tooMany, false)
 	if _, err := NewR2(f.binding, "repo").Put(ctx, "repo", []byte("one"), nil); !errors.Is(err, storage.ErrThrottled) || *calls != 4 {
 		t.Errorf("put throttled throughout: %v after %d calls, want ErrThrottled after 4", err, *calls)
 	}
 
 	// Errors without a code to retry are not retried.
-	f = newFakeR2()
+	f = newFakeR2(t)
 	calls = throttlePuts(f, 1, "put: Your metadata headers exceed the maximum allowed metadata size. (10012)", false)
 	if _, err := NewR2(f.binding, "repo").Put(ctx, "repo", []byte("one"), nil); err == nil || errors.Is(err, storage.ErrThrottled) || *calls != 1 {
 		t.Errorf("put refused: %v after %d calls, want an error at once", err, *calls)
@@ -58,7 +58,7 @@ func TestR2RetriesThrottledCalls(t *testing.T) {
 
 	// A conditional write that landed before R2 threw is recognised by its
 	// write id once its retry fails its condition.
-	f = newFakeR2()
+	f = newFakeR2(t)
 	calls = throttlePuts(f, 1, "put: We encountered an internal error. Please try again. (10001)", true)
 	opts := &storage.PutOptions{IfNotExists: true, Metadata: map[string]string{storage.WriteIDMetadataKey: "w1"}}
 	if v, err := NewR2(f.binding, "repo").Put(ctx, "repo", []byte("one"), opts); err != nil || v != "e1" || *calls != 2 {
