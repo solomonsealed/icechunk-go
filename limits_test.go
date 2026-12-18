@@ -3,6 +3,7 @@ package icechunk
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"os"
@@ -11,9 +12,11 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/klauspost/compress/zstd"
 
+	"github.com/solomonsealed/icechunk-go/internal/fbs"
 	"github.com/solomonsealed/icechunk-go/internal/format"
 	"github.com/solomonsealed/icechunk-go/storage"
 )
@@ -519,4 +522,89 @@ func TestMaxMetadataSizeRepoInfo(t *testing.T) {
 			t.Errorf("%d of %d updates read before the older file", read, updates)
 		}
 	})
+}
+
+// sharedFlexVectors is internal/format's sharedVectors: a FlexBuffer of
+// `levels` vectors of n elements, each element an offset to the one vector
+// below it, so that it decodes to n^levels values.
+func sharedFlexVectors(n, levels int) []byte {
+	var buf []byte
+	u32 := func(v int) { buf = binary.LittleEndian.AppendUint32(buf, uint32(v)) }
+	const typeVector = 10
+	child := -1
+	for range levels {
+		u32(n)
+		data := len(buf)
+		for range n {
+			if child < 0 {
+				u32(0) // a null
+			} else {
+				u32(len(buf) - child)
+			}
+		}
+		typ := byte(typeVector<<2 | 2)
+		if child < 0 {
+			typ = 0 // null
+		}
+		for range n {
+			buf = append(buf, typ)
+		}
+		for len(buf)%4 != 0 {
+			buf = append(buf, 0)
+		}
+		child = data
+	}
+	u32(len(buf) - child)
+	return append(buf, typeVector<<2|2, 4)
+}
+
+// A repo info file of a few hundred bytes whose config, or one of whose
+// metadata values, is a FlexBuffer of 20-element vectors five or seven
+// levels deep, each element pointing at the vector below, is refused when
+// the repository is opened. Decoded, five levels would hold 3,200,000
+// values and seven 1,280,000,000, whatever Options.MaxMetadataSize allows
+// (#83, from the 17 December 2026 audit).
+func TestOpenRefusesSharedFlexBufferVectors(t *testing.T) {
+	ctx := context.Background()
+	now := uint64(time.Now().UnixMicro())
+	for _, where := range []string{"config", "metadata"} {
+		for _, levels := range []int{5, 7} {
+			doc := &repoDoc{
+				specVersion: writeSpecVersion,
+				tags:        map[string]SnapshotID{},
+				branches:    map[string]SnapshotID{"main": InitialSnapshotID},
+				snapshots:   []docSnapshot{{id: InitialSnapshotID, flushedAt: now, message: "Repository initialized"}},
+				status:      docStatus{availability: fbs.RepoAvailabilityOnline, setAt: now},
+				updates:     []docUpdate{{typ: fbs.UpdateTypeRepoInitializedUpdate, updatedAt: now}},
+			}
+			if where == "config" {
+				doc.config, doc.hasConfig = sharedFlexVectors(20, levels), true
+			} else {
+				doc.metadata = []rawMetadataItem{{name: "shared", value: sharedFlexVectors(20, levels)}}
+			}
+			repoFile, err := doc.encode()
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, limit := range []int64{0, 64 << 10} {
+				st := storage.NewMemory(map[string][]byte{repoInfoPath: repoFile})
+				var before, after runtime.MemStats
+				runtime.ReadMemStats(&before)
+				_, err := Open(ctx, st, &Options{MaxMetadataSize: limit})
+				runtime.ReadMemStats(&after)
+				allocated := after.TotalAlloc - before.TotalAlloc
+				// Fatal: opening seven levels without the check would
+				// allocate tens of gigabytes.
+				if !errors.Is(err, ErrFormat) || !strings.Contains(err.Error(), "decodes to more than it holds") {
+					t.Fatalf("%s of %d levels in a repo info file of %d bytes, limit %d: Open: %v, want ErrFormat",
+						where, levels, len(repoFile), limit, err)
+				}
+				// Measured: under 100 KiB.
+				if allocated > 1<<20 {
+					t.Errorf("%s of %d levels in a repo info file of %d bytes, limit %d: Open allocated %d KiB",
+						where, levels, len(repoFile), limit, allocated>>10)
+				}
+			}
+		}
+	}
 }

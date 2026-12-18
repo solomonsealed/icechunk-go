@@ -40,10 +40,44 @@ const (
 // maxFlexDepth bounds recursion on hostile input.
 const maxFlexDepth = 128
 
+// A flexReader decodes a FlexBuffer in time and memory that its size
+// bounds. A buffer stores each vector, map, string and blob once, and points
+// at it with offsets, which may share it: a buffer of 526 bytes in which
+// every element of a vector points at the one vector below it, five deep,
+// decodes to 3,200,000 values. The vectors, maps, strings and blobs of a
+// buffer that shares none lie side by side and add up to less than its
+// size. So the reader counts the bytes of each one it decodes, and refuses
+// the buffer once they add up to more. Writers may share keys and strings
+// (flexbuffers' SHARE_KEYS and SHARE_STRINGS): those decode to Go strings,
+// which cannot change, so each one is decoded and counted once, by where it
+// starts, and handed out again.
 type flexReader struct {
 	buf []byte
 	// describe makes value return FlexTypes' description.
 	describe bool
+	// budget is how many more bytes of vectors, maps, strings and blobs
+	// may be decoded (see spend).
+	budget int
+	// texts holds what the keys and strings decoded so far decoded to.
+	texts map[textAt]string
+}
+
+// textAt is where the bytes of a key or a string start, and the width of
+// the string's length before them (0 for a key, which has none).
+type textAt struct{ off, width int }
+
+func newFlexReader(buf []byte, describe bool) *flexReader {
+	return &flexReader{buf: buf, describe: describe, budget: len(buf)}
+}
+
+// spend counts the n bytes of a vector, map, string or blob about to be
+// decoded, and fails once those decoded add up to more than the buffer.
+func (r *flexReader) spend(n int) error {
+	r.budget -= n
+	if r.budget < 0 {
+		return fmt.Errorf("%w: flexbuffer of %d bytes decodes to more than it holds (offsets share a vector, map or blob)", ErrFormat, len(r.buf))
+	}
+	return nil
 }
 
 type flexRef struct {
@@ -55,7 +89,7 @@ type flexRef struct {
 
 // DecodeFlexBuffer decodes a complete FlexBuffer.
 func DecodeFlexBuffer(buf []byte) (any, error) {
-	return (&flexReader{buf: buf}).root()
+	return newFlexReader(buf, false).root()
 }
 
 // FlexTypes decodes a complete FlexBuffer as DecodeFlexBuffer does, and
@@ -64,7 +98,7 @@ func DecodeFlexBuffer(buf []byte) (any, error) {
 // "Null"), and a typed vector a map from its type to its elements. Tests
 // compare encodings with upstream's this way.
 func FlexTypes(buf []byte) (any, error) {
-	return (&flexReader{buf: buf, describe: true}).root()
+	return newFlexReader(buf, true).root()
 }
 
 var flexTypeNames = map[int]string{
@@ -218,17 +252,26 @@ func (r *flexReader) plain(ref flexRef, depth int) (any, error) {
 	case fbtKey:
 		return r.key(data)
 	case fbtString, fbtBlob:
-		n, err := r.uint(data-w, w)
+		if s, ok := r.texts[textAt{data, w}]; ok && ref.typ == fbtString {
+			return s, nil
+		}
+		u, err := r.uint(data-w, w)
 		if err != nil {
 			return nil, err
 		}
-		if err := r.bounds(data, int(n)); err != nil {
+		n := int(u)
+		if err := r.bounds(data, n); err != nil {
+			return nil, err
+		}
+		if err := r.spend(w + n); err != nil {
 			return nil, err
 		}
 		if ref.typ == fbtBlob {
-			return append([]byte(nil), r.buf[data:data+int(n)]...), nil
+			return append([]byte(nil), r.buf[data:data+n]...), nil
 		}
-		return string(r.buf[data : data+int(n)]), nil
+		s := string(r.buf[data : data+n])
+		r.remember(textAt{data, w}, s)
+		return s, nil
 	case fbtVector:
 		n, err := r.length(data, w)
 		if err != nil {
@@ -236,6 +279,9 @@ func (r *flexReader) plain(ref flexRef, depth int) (any, error) {
 		}
 		types := data + n*w
 		if err := r.bounds(types, n); err != nil {
+			return nil, err
+		}
+		if err := r.spend(w + n*w + n); err != nil {
 			return nil, err
 		}
 		out := make([]any, n)
@@ -268,6 +314,11 @@ func (r *flexReader) plain(ref flexRef, depth int) (any, error) {
 		if err := r.bounds(types, n); err != nil {
 			return nil, err
 		}
+		// Its keys are counted as they are decoded, but not the vector of
+		// offsets to them, which writers may share (SHARE_KEY_VECTORS).
+		if err := r.spend(3*w + n*w + n); err != nil {
+			return nil, err
+		}
 		out := make(map[string]any, n)
 		for i := 0; i < n; i++ {
 			kd, err := r.indirect(keysOff+i*int(kw), int(kw))
@@ -289,18 +340,20 @@ func (r *flexReader) plain(ref flexRef, depth int) (any, error) {
 	}
 
 	// Typed vectors: element type implied by the vector type.
-	var elem, n int
+	var elem, n, size int
 	switch {
 	case ref.typ >= fbtVectorInt && ref.typ <= fbtVectorStringDp:
 		elem = ref.typ - fbtVectorInt + fbtInt
 		if n, err = r.length(data, w); err != nil {
 			return nil, err
 		}
+		size = w
 	case ref.typ == fbtVectorBool:
 		elem = fbtBool
 		if n, err = r.length(data, w); err != nil {
 			return nil, err
 		}
+		size = w
 	case ref.typ >= fbtVectorInt2 && ref.typ <= fbtVectorFloat4:
 		k := ref.typ - fbtVectorInt2
 		elem = k%3 + fbtInt
@@ -309,6 +362,9 @@ func (r *flexReader) plain(ref flexRef, depth int) (any, error) {
 		return nil, fmt.Errorf("%w: unknown flexbuffer type %d", ErrFormat, ref.typ)
 	}
 	if err := r.bounds(data, n*w); err != nil {
+		return nil, err
+	}
+	if err := r.spend(size + n*w); err != nil {
 		return nil, err
 	}
 	out := make([]any, n)
@@ -334,10 +390,26 @@ func (r *flexReader) length(data, w int) (int, error) {
 }
 
 func (r *flexReader) key(off int) (string, error) {
+	if k, ok := r.texts[textAt{off, 0}]; ok {
+		return k, nil
+	}
 	for i := off; i < len(r.buf); i++ {
 		if r.buf[i] == 0 {
-			return string(r.buf[off:i]), nil
+			if err := r.spend(i + 1 - off); err != nil {
+				return "", err
+			}
+			k := string(r.buf[off:i])
+			r.remember(textAt{off, 0}, k)
+			return k, nil
 		}
 	}
 	return "", fmt.Errorf("%w: unterminated flexbuffer key", ErrFormat)
+}
+
+// remember keeps s as what the key or string at at decoded to.
+func (r *flexReader) remember(at textAt, s string) {
+	if r.texts == nil {
+		r.texts = make(map[textAt]string)
+	}
+	r.texts[at] = s
 }
