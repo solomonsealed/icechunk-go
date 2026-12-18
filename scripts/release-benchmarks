@@ -1,0 +1,75 @@
+#!/usr/bin/env bash
+# Usage: scripts/release-benchmarks <revision> [previous-tag]
+set -euo pipefail
+
+if (($# < 1 || $# > 2)); then
+  echo 'usage: scripts/release-benchmarks <revision> [previous-tag]' >&2
+  exit 2
+fi
+
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+export GOWORK=off GOTOOLCHAIN=local
+revision=$1
+previous=${2:-}
+commit=$(git rev-parse --verify --end-of-options "$revision^{commit}")
+
+scratch=$(mktemp -d)
+trap 'rm -rf -- "$scratch"' EXIT
+
+# Use fixed operation counts: the commit workloads grow the repository as
+# they run, so a time budget could compare repositories of different sizes.
+flags=(-run '^$' -bench . -benchmem -benchtime 50x -count 10 -cpu 2 -timeout 12m)
+benchstat=golang.org/x/perf/cmd/benchstat@v0.0.0-20261209194708-331cfee220ce
+
+measure() {
+  local sha=$1 label=$2 file=$3
+  mkdir "$scratch/$label"
+  git archive "$sha" | tar -xf - -C "$scratch/$label"
+  printf 'Running benchmarks for %s (%s)\n' "$label" "$sha" >&2
+  if ! (cd "$scratch/$label" && go test "${flags[@]}" ./internal/bench) > "$file" 2>&1; then
+    cat "$file" >&2
+    return 1
+  fi
+  if ! grep -q '^Benchmark.*[[:space:]]ns/op' "$file"; then
+    printf 'No benchmark samples for %s\n' "$sha" >&2
+    return 1
+  fi
+}
+
+previous_commit=''
+comparison_files=()
+if [[ -n "$previous" ]]; then
+  previous_commit=$(git rev-parse --verify --end-of-options "$previous^{commit}")
+  if git cat-file -e "$previous_commit:internal/bench" 2>/dev/null; then
+    measure "$previous_commit" previous "$scratch/previous.txt"
+    comparison_files+=(previous.txt)
+  fi
+fi
+measure "$commit" candidate "$scratch/candidate.txt"
+comparison_files+=(candidate.txt)
+
+printf 'Icechunk release benchmarks\n\n'
+printf 'Candidate: %s (%s)\n' "$revision" "$commit"
+if [[ -n "$previous_commit" ]]; then
+  printf 'Previous:  %s (%s)\n' "$previous" "$previous_commit"
+fi
+if (("${#comparison_files[@]}" == 1)); then
+  printf 'Baseline only. '
+  if [[ -n "$previous_commit" ]]; then
+    printf '%s does not contain internal/bench.\n' "$previous"
+  else
+    printf 'No previous release tag was supplied.\n'
+  fi
+fi
+go version
+printf 'Benchmark command: go test'
+printf ' %q' "${flags[@]}" ./internal/bench
+printf '\nBenchstat: %s\n\n' "${benchstat#*@}"
+(
+  cd "$scratch"
+  go run "$benchstat" "${comparison_files[@]}"
+)
+for file in "${comparison_files[@]}"; do
+  printf '\nRaw samples from %s\n\n' "$file"
+  cat "$scratch/$file"
+done

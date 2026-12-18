@@ -660,6 +660,17 @@ builds it with `examples/worker/build.sh`, recording the commit, Go version,
 target, flags and raw and gzipped size of `build/app.wasm` in the run's
 summary.
 
+[Release benchmarks](.github/workflows/release-benchmarks.yml) run when a
+GitHub release is published. Both tags are measured with the same Go
+toolchain on one runner. The release asset contains the `benchstat`
+comparison and raw samples. If the previous tag has no benchmark suite, the
+report gives a baseline for the new tag. Reproduce the report from a clone
+with both revisions and the Go version reported in the asset.
+
+```sh
+./scripts/release-benchmarks <revision> <previous-tag> > release-benchmarks.txt
+```
+
 ## License
 
 Apache License 2.0, as upstream; see [`LICENSE`](LICENSE). The schemas in
