@@ -4,7 +4,7 @@ go 1.26
 
 require (
 	github.com/exergy-dev/zarr-go v0.1.0
-	github.com/solomonsealed/icechunk-go v0.2.0
+	github.com/solomonsealed/icechunk-go v0.3.0
 	github.com/solomonsealed/zarr-go v0.3.0
 )
 

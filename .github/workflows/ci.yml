@@ -130,6 +130,9 @@ jobs:
       - run: curl -sf --retry 30 --retry-connrefused --retry-delay 1 -o /dev/null http://localhost:4443/storage/v1/b
       - run: go vet ./...
       - run: go mod tidy -diff
+      # As a program that imports the module builds it: with the icechunk-go
+      # version go.mod requires, not this checkout (scripts/check-required-version).
+      - run: ../../scripts/check-required-version .
       - run: go test -race ./...
 
   azurestore:
@@ -156,6 +159,9 @@ jobs:
           --retry-max-time 45 -o /dev/null "$ICECHUNK_AZURITE_ENDPOINT"
       - run: go vet ./...
       - run: go mod tidy -diff
+      # As a program that imports the module builds it: with the icechunk-go
+      # version go.mod requires, not this checkout (scripts/check-required-version).
+      - run: ../../scripts/check-required-version .
       - run: go test -race ./...
 
   exergy-zarr:
@@ -173,6 +179,9 @@ jobs:
           cache-dependency-path: examples/exergy-zarr/go.sum
       - run: go vet ./...
       - run: go mod tidy -diff
+      # As a program that imports the module builds it: with the icechunk-go
+      # version go.mod requires, not this checkout (scripts/check-required-version).
+      - run: ../../scripts/check-required-version .
       - run: go test -race ./...
 
   workerd:
