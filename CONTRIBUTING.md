@@ -21,6 +21,12 @@ together. Run the examples on their own with `GOWORK=off go test -run '^Example'
   `js/wasm` tests under Node as shown in [CI](.github/workflows/ci.yml). For
   changes that need an R2 binding, use the README's separate workerd command.
   CI also lists the checks and test environments for the nested modules.
+- **Nested modules.** `storage/gcsstore`, `storage/azurestore` and
+  `examples/exergy-zarr` build against this checkout through a `replace`.
+  If one starts using an API that is newer than the icechunk-go version its
+  `go.mod` requires, raise that requirement to a published version or a
+  pushed commit. Then check the module with `scripts/check-required-version DIR`,
+  which builds a copy of it without the `replace`, as CI does.
 
 For session or storage changes, cover cancellation, partial writes and concurrent
 updates. A successful commit publishes the snapshot when it moves the branch

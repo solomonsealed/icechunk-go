@@ -660,7 +660,9 @@ compares with a live icechunk-python, with `ICECHUNK_STRICT=1`: `TestPython*`,
 under `wrangler dev` stay manual.
 Separate jobs test `storage/gcsstore` against fake-gcs-server and
 `storage/azurestore` against Azurite. Another tests the
-`examples/exergy-zarr` module.
+`examples/exergy-zarr` module. Each of these jobs also builds its module
+without its `replace`, against the icechunk-go version its `go.mod`
+requires (`scripts/check-required-version`).
 Another runs the `cfworker` tests in workerd with Miniflare's local R2.
 The same storage contract also runs under Node with a paginated fake R2
 binding that supports the injected write failures in the retry tests.
