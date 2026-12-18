@@ -413,7 +413,8 @@ func TestStoreSetDelete(t *testing.T) {
 }
 
 // SetIfNotExists writes a key only where it has no value, as upstream's
-// set_if_not_exists does, and fails only where Set would.
+// set_if_not_exists does, and fails only where Set would: it stores a
+// zarr.json below an array, as Set does.
 func TestStoreSetIfNotExists(t *testing.T) {
 	ctx := context.Background()
 	repo, _ := icechunk.Create(ctx, storage.NewMemory(nil), nil)
@@ -434,6 +435,8 @@ func TestStoreSetIfNotExists(t *testing.T) {
 		{"a/zarr.json", []byte("not json")},    // and the value is not read
 		{"a/c/0", int32Bytes(1, 2)},
 		{"a/c/0", int32Bytes(3, 4)},
+		{"a/b/zarr.json", group("below an array")}, // as Set stores it
+		{"a/b/zarr.json", group("another")},
 	} {
 		if err := st.SetIfNotExists(ctx, c.key, c.value); err != nil {
 			t.Errorf("SetIfNotExists(%s, %s): %v", c.key, c.value, err)
@@ -448,12 +451,14 @@ func TestStoreSetIfNotExists(t *testing.T) {
 	if got := readInt32s(t, s, "a"); !slices.Equal(got, []int32{1, 2, -1, -1}) {
 		t.Errorf("/a reads %v", got)
 	}
+	if attrs, err := s.Attributes("/a/b"); err != nil || attrs["title"] != "below an array" {
+		t.Errorf("/a/b attributes %v, %v", attrs, err)
+	}
 	for _, c := range []struct {
 		key   string
 		value []byte
 		err   error
 	}{
-		{"a/b/zarr.json", group("inside an array"), icechunk.ErrAlreadyExists},
 		{"b/zarr.json", []byte("not json"), icechunk.ErrInvalidMetadata},
 		{"b/.zgroup", []byte("{}"), icechunk.ErrInvalidKey},
 		{"a/c/2", int32Bytes(5, 6), icechunk.ErrInvalidChunkCoords},
@@ -496,6 +501,101 @@ func TestStoreSetIfNotExists(t *testing.T) {
 	r, _ := repo.ReadonlySession(ctx, icechunk.AtBranch("main"))
 	if err := r.Store().SetIfNotExists(ctx, "b/zarr.json", group("b")); !errors.Is(err, icechunk.ErrReadOnlySession) {
 		t.Errorf("SetIfNotExists in a read-only session: %v", err)
+	}
+}
+
+// For a key that has no value, SetIfNotExists does what Set does, as
+// upstream's set_if_not_exists calls set: it stores the same keys, or
+// fails with the same error. That includes a zarr.json below an array,
+// at its chunk prefix and below an array at the root (#86).
+func TestStoreSetIfNotExistsLikeSet(t *testing.T) {
+	ctx := context.Background()
+	group := []byte(`{"zarr_format":3,"node_type":"group","attributes":{}}`)
+	array := int32Array([]uint64{4}, []uint64{2})
+	type node struct {
+		path string
+		doc  []byte
+	}
+	type write struct {
+		key   string
+		value []byte
+		err   error // nil: stored
+	}
+	for _, tc := range []struct {
+		name   string
+		nodes  []node
+		writes []write
+	}{{
+		name:  "root array",
+		nodes: []node{{"/", array}},
+		writes: []write{
+			{"b/zarr.json", group, nil},
+			{"b/x/zarr.json", array, nil},
+			{"c/zarr.json", group, nil},
+			{"c/1", int32Bytes(1, 2), nil},
+			{"c/2", int32Bytes(1, 2), icechunk.ErrInvalidChunkCoords},
+			{"b/c/0", int32Bytes(1, 2), icechunk.ErrNodeNotFound},
+		},
+	}, {
+		name:  "nested array",
+		nodes: []node{{"/", group}, {"/a", array}},
+		writes: []write{
+			{"a/b/zarr.json", group, nil},
+			{"a/b/x/zarr.json", array, nil},
+			{"a/c/zarr.json", group, nil},
+			{"a/c/1", int32Bytes(1, 2), nil},
+			{"b/zarr.json", []byte("not json"), icechunk.ErrInvalidMetadata},
+			{"a/.zarray", []byte("{}"), icechunk.ErrInvalidKey},
+		},
+	}, {
+		name:  "groups",
+		nodes: []node{{"/", group}, {"/g", group}},
+		writes: []write{
+			{"g/h/zarr.json", group, nil},
+			{"g/a/zarr.json", array, nil},
+			{"orphan/x/zarr.json", group, nil},
+			{"g/c/0", int32Bytes(1, 2), icechunk.ErrNotAnArray},
+		},
+	}} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, w := range tc.writes {
+				var keys [2][]string
+				for i, name := range []string{"Set", "SetIfNotExists"} {
+					repo, err := icechunk.Create(ctx, storage.NewMemory(nil), nil)
+					if err != nil {
+						t.Fatal(err)
+					}
+					s, err := repo.WritableSession(ctx, "main")
+					if err != nil {
+						t.Fatal(err)
+					}
+					for _, n := range tc.nodes {
+						if err := s.SetMetadata(ctx, n.path, n.doc); err != nil {
+							t.Fatal(err)
+						}
+					}
+					st := s.Store()
+					set := st.Set
+					if i == 1 {
+						set = st.SetIfNotExists
+					}
+					err = set(ctx, w.key, w.value)
+					if w.err == nil && err != nil || !errors.Is(err, w.err) {
+						t.Errorf("%s(%s): %v, want %v", name, w.key, err, w.err)
+					}
+					keys[i] = walk(t, st, "")
+					if _, err := s.Commit(ctx, name, nil); err != nil {
+						t.Errorf("committing %s(%s): %v", name, w.key, err)
+					}
+				}
+				if !slices.Equal(keys[0], keys[1]) {
+					t.Errorf("%s: Set leaves %q, SetIfNotExists %q", w.key, keys[0], keys[1])
+				}
+				if w.err == nil && !slices.Contains(keys[1], w.key) {
+					t.Errorf("SetIfNotExists(%s) stored nothing: %q", w.key, keys[1])
+				}
+			}
+		})
 	}
 }
 
