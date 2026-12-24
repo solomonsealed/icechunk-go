@@ -368,3 +368,38 @@ func TestStartsOfRepoStringsAndVectors(t *testing.T) {
 		}
 	}
 }
+
+// The paths of a move start where FromAt and ToAt say, and a move without
+// them has none.
+func TestStartsOfMovePaths(t *testing.T) {
+	b := flatbuffers.NewBuilder(64)
+	from, to := b.CreateString("/a"), b.CreateString("/b/a")
+	MoveOperationStart(b)
+	MoveOperationAddFrom(b, from)
+	MoveOperationAddTo(b, to)
+	b.Finish(MoveOperationEnd(b))
+	buf := b.FinishedBytes()
+	mo := GetRootAsMoveOperation(buf, 0)
+	for _, c := range []struct {
+		what string
+		at   int
+		path []byte
+	}{{"MoveOperation.from", mo.FromAt(), mo.From()}, {"MoveOperation.to", mo.ToAt(), mo.To()}} {
+		if c.at < 0 || c.at+4 > len(buf) {
+			t.Errorf("%s starts at %d", c.what, c.at)
+			continue
+		}
+		if n := int(binary.LittleEndian.Uint32(buf[c.at:])); n != len(c.path) || n == 0 {
+			t.Errorf("%s: a length of %d at %d, the accessor's is %d", c.what, n, c.at, len(c.path))
+		}
+		if first := cap(buf) - cap(c.path); first != c.at+4 {
+			t.Errorf("%s: its first byte is at %d, the accessor reads it at %d", c.what, c.at+4, first)
+		}
+	}
+	b = flatbuffers.NewBuilder(64)
+	MoveOperationStart(b)
+	b.Finish(MoveOperationEnd(b))
+	if mo = GetRootAsMoveOperation(b.FinishedBytes(), 0); mo.FromAt() != -1 || mo.ToAt() != -1 {
+		t.Errorf("a move without paths is from one at %d to one at %d", mo.FromAt(), mo.ToAt())
+	}
+}

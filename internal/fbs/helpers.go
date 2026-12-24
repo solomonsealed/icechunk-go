@@ -134,6 +134,12 @@ func (rcv *Repo) DeletedTagAt(j int) int {
 	return int(rcv._tab.Indirect(rcv._tab.Vector(o) + flatbuffers.UOffsetT(j*4)))
 }
 
+// FromAt returns where MoveOperation.from starts.
+func (rcv *MoveOperation) FromAt() int { return startOf(&rcv._tab, 4) }
+
+// ToAt returns where MoveOperation.to starts.
+func (rcv *MoveOperation) ToAt() int { return startOf(&rcv._tab, 6) }
+
 // startOf follows the offset in a table's slot as the accessors do, in the
 // 32 bits of an offset. Where an int has 32 bits a position past 2 GiB comes
 // out negative; no buffer holds it, so that the accessors refuse to read it.

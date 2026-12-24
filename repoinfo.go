@@ -126,9 +126,10 @@ func idFrom12(o *fbs.ObjectId12) SnapshotID {
 }
 
 // A metadataDecoder decodes the strings and the metadata items of a snapshot
-// or of a repo info file, in time and memory that the size of the file
-// bounds: it decodes once a string or a vector that several offsets point at
-// (see sharer), and what they point from shares what it decoded to.
+// or of a repo info file, and the paths of a transaction log's moves, in time
+// and memory that the size of the file bounds: it decodes once a string or a
+// vector that several offsets point at (see sharer), and what they point
+// from shares what it decoded to.
 type metadataDecoder struct {
 	buf []byte
 	sharer
