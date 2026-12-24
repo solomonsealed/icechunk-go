@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"math"
 	"math/rand"
 	"os"
 	"path/filepath"
@@ -854,6 +855,72 @@ func TestFlexBufferSharedKeysAndStrings(t *testing.T) {
 	}
 }
 
+// longText is a vector of three elements in 24 bytes: two offsets to one
+// blob of five bytes, then a value of type typ (a string or a blob) whose
+// length, eight bytes wide, is n. Decoding the blob twice leaves 5 bytes of
+// the reader's budget for that value.
+func longText(typ int, n uint64) []byte {
+	buf := binary.LittleEndian.AppendUint64(nil, n)           // 0-7: the length of the value, whose bytes start at 8
+	buf = append(buf, 5, 'a', 'a', 'a', 'a', 'a')             // 8: the blob's length; 9-13: the blob
+	buf = append(buf, 3, 6, 7, 9)                             // 14: the vector's length; 15-17: offsets back to the blob (9), the blob (9) and the value (8)
+	buf = append(buf, fbtBlob<<2, fbtBlob<<2, byte(typ<<2|3)) // 18-20: the elements' types; the value's length has width 8
+	return append(buf, 6, fbtVector<<2, 1)                    // 21-23: the root: an offset back to the vector (15), its type and its width
+}
+
+// A string or a blob whose length is more than the buffer holds is refused
+// as out of bounds. One of 2^63-1 was not, with fewer than 7 bytes of the
+// reader's budget left: added to the value's start it wrapped to less than
+// the buffer's size, and spending it wrapped too and raised the budget, so
+// the decoder sliced the buffer with it and panicked (#92, from the
+// 23 December 2026 review).
+func TestFlexBufferTextLongerThanBuffer(t *testing.T) {
+	for _, typ := range []int{fbtString, fbtBlob} {
+		// 1<<32 + 5 is 5 as an int of 32 bits. The last two fit in the
+		// buffer's 24 bytes, but not after the value's start at 8.
+		for _, n := range []uint64{math.MaxInt64, math.MaxInt64 - 1, math.MaxInt64 - 2, 1 << 63, math.MaxUint64, 1<<32 + 5, 25, 24, 17} {
+			buf := longText(typ, n)
+			for name, decode := range map[string]func([]byte) (any, error){"DecodeFlexBuffer": DecodeFlexBuffer, "FlexTypes": FlexTypes} {
+				v, err := decode(buf)
+				if !errors.Is(err, ErrFormat) || !strings.Contains(err.Error(), "out of bounds") || v != nil {
+					t.Errorf("%s of a %s of %d bytes in a buffer of %d: %v, %v: want ErrFormat for a length out of bounds", name, flexTypeNames[typ], n, len(buf), v, err)
+				}
+			}
+		}
+	}
+}
+
+// The reader's two checks do not rely on a length being bounded before it
+// reaches them: bounds refuses a range whose end overflows, and spend a
+// negative size, which would raise the budget.
+func TestFlexReaderChecksDoNotOverflow(t *testing.T) {
+	r := newFlexReader(make([]byte, 24), false)
+	for _, c := range []struct{ off, n int }{{0, 0}, {0, 24}, {8, 16}, {23, 1}, {24, 0}} {
+		if err := r.bounds(c.off, c.n); err != nil {
+			t.Errorf("bounds(%d, %d) in 24 bytes: %v", c.off, c.n, err)
+		}
+	}
+	for _, c := range []struct{ off, n int }{
+		{0, 25}, {8, 17}, {24, 1}, {25, 0}, {-1, 1}, {0, -1},
+		{8, math.MaxInt}, {8, math.MaxInt - 7}, {24, math.MaxInt - 23}, {math.MaxInt, 1}, {math.MaxInt, math.MaxInt},
+	} {
+		if err := r.bounds(c.off, c.n); !errors.Is(err, ErrFormat) {
+			t.Errorf("bounds(%d, %d) in 24 bytes: %v, want ErrFormat", c.off, c.n, err)
+		}
+	}
+	// 5 bytes are left, as when the reader reaches the string of longText,
+	// whose width and length add up to math.MinInt + 7.
+	for _, n := range []int{0, 1, 5} {
+		if err := newFlexReader(make([]byte, 5), false).spend(n); err != nil {
+			t.Errorf("spend(%d) of 5 bytes: %v", n, err)
+		}
+	}
+	for _, n := range []int{6, math.MaxInt, -1, math.MinInt + 7, math.MinInt} {
+		if err := newFlexReader(make([]byte, 5), false).spend(n); !errors.Is(err, ErrFormat) {
+			t.Errorf("spend(%d) of 5 bytes: %v, want ErrFormat", n, err)
+		}
+	}
+}
+
 // Whatever it is given, the decoder fails or returns at most a value for
 // each byte of the buffer, and FlexTypes fails with it.
 func FuzzDecodeFlexBuffer(f *testing.F) {
@@ -873,6 +940,8 @@ func FuzzDecodeFlexBuffer(f *testing.F) {
 	f.Add(sharedText(fbtBlob, 3, 5))
 	f.Add(sharedVectors(3, 1))
 	f.Add(sharedVectors(3, 3))
+	f.Add(longText(fbtString, math.MaxInt64))
+	f.Add(longText(fbtBlob, math.MaxInt64))
 	f.Fuzz(func(t *testing.T, buf []byte) {
 		v, err := DecodeFlexBuffer(buf)
 		if _, typesErr := FlexTypes(buf); (err == nil) != (typesErr == nil) {
