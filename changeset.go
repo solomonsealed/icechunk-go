@@ -353,6 +353,9 @@ func (s *Session) setMetadata(path string, zarrJSON []byte, check func(*Node) er
 		return err
 	}
 	doc := append([]byte(nil), zarrJSON...)
+	if edit != nil {
+		edit.userData = doc // not the caller's buffer, which it may reuse
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.cs == nil {
