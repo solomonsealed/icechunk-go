@@ -3,6 +3,8 @@ package storage_test
 import (
 	"context"
 	"errors"
+	"math"
+	"strings"
 	"testing"
 	"time"
 
@@ -16,6 +18,40 @@ func TestMemoryContract(t *testing.T) {
 
 func TestLocalContract(t *testing.T) {
 	storagetest.Run(t, storage.NewLocal(t.TempDir()), storagetest.Options{NoETags: true})
+}
+
+// TestRangeBeyondObject: a range that the object does not hold is an error
+// in the memory and local stores, also when its offset and length add up to
+// more than an int64 holds. Such a sum wrapped to less than the object's
+// size: the memory store sliced the object with it and panicked, and the
+// local store read at the offset, or panicked making room for the length
+// (#94, from the 23 December 2026 review).
+func TestRangeBeyondObject(t *testing.T) {
+	ctx := context.Background()
+	for name, st := range map[string]storage.Writer{"memory": storage.NewMemory(nil), "local": storage.NewLocal(t.TempDir())} {
+		if _, err := st.Put(ctx, "k", []byte("0123456789"), nil); err != nil {
+			t.Fatal(err)
+		}
+		for _, c := range []struct {
+			offset, length int64
+			want           string
+		}{{0, 10, "0123456789"}, {2, 3, "234"}, {9, 1, "9"}, {0, 0, ""}, {10, 0, ""}} {
+			got, err := st.Get(ctx, "k", storage.RangeOf(c.offset, c.length))
+			if err != nil || string(got) != c.want {
+				t.Errorf("%s: %d bytes at %d: %q, %v: want %q", name, c.length, c.offset, got, err, c.want)
+			}
+		}
+		for _, c := range []struct{ offset, length int64 }{
+			{0, 11}, {5, 6}, {10, 1}, {11, 0}, {-1, 2}, {5, -1}, {0, math.MinInt64},
+			{math.MaxInt64 - 9, 10}, // the review's: it ends at 2^63
+			{10, math.MaxInt64 - 9}, {1, math.MaxInt64}, {math.MaxInt64, 1}, {math.MaxInt64, math.MaxInt64},
+		} {
+			got, err := st.Get(ctx, "k", storage.RangeOf(c.offset, c.length))
+			if err == nil || !strings.Contains(err.Error(), "out of bounds for k (size 10)") || got != nil {
+				t.Errorf("%s: %d bytes at %d: %q, %v: want an error for a range out of bounds", name, c.length, c.offset, got, err)
+			}
+		}
+	}
 }
 
 // TestNewMemoryObjects: objects given to NewMemory are written when it is
