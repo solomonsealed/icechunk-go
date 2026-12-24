@@ -8,7 +8,9 @@ import (
 
 // DecodeMsgpack decodes one MessagePack value into JSON-compatible Go values
 // (nil, bool, int64, uint64, float64, string, []byte, []any, map[string]any).
-// Icechunk spec v1 stores snapshot metadata values as MessagePack.
+// A map key that is not a string is printed as one, and refused if it is an
+// array or a map. Icechunk spec v1 stores snapshot metadata values as
+// MessagePack.
 func DecodeMsgpack(buf []byte) (any, error) {
 	d := msgpackDecoder{buf: buf}
 	v, err := d.value(0)
@@ -24,10 +26,29 @@ func DecodeMsgpack(buf []byte) (any, error) {
 type msgpackDecoder struct {
 	buf []byte
 	pos int
+	// claimed is how many values the arrays and maps read so far have
+	// declared (see claim).
+	claimed int
+}
+
+// claim counts the n values that an array or a map declares, before room is
+// made for them. Each is a value of its own, of a byte or more, so those of
+// all the arrays and maps of a buffer are fewer than its bytes: a buffer
+// whose headers declare more is refused. Checking each header against the
+// bytes after it is not enough: each of 128 nested arrays can declare a
+// value for every byte after it, and room for them all is 2,000 times the
+// buffer's size.
+func (d *msgpackDecoder) claim(n int) error {
+	if n < 0 || n > len(d.buf)-d.claimed {
+		return fmt.Errorf("%w: msgpack value of %d bytes declares more array elements and map entries than it can hold", ErrFormat, len(d.buf))
+	}
+	d.claimed += n
+	return nil
 }
 
 func (d *msgpackDecoder) take(n int) ([]byte, error) {
-	if n < 0 || d.pos+n > len(d.buf) {
+	// Not d.pos+n > len(d.buf): the sum may overflow an int of 32 bits.
+	if n < 0 || n > len(d.buf)-d.pos {
 		return nil, fmt.Errorf("%w: truncated msgpack value", ErrFormat)
 	}
 	b := d.buf[d.pos : d.pos+n]
@@ -140,6 +161,9 @@ func (d *msgpackDecoder) arrayN(n int, depth int) (any, error) {
 	if n > len(d.buf)-d.pos {
 		return nil, fmt.Errorf("%w: truncated msgpack array", ErrFormat)
 	}
+	if err := d.claim(n); err != nil {
+		return nil, err
+	}
 	out := make([]any, n)
 	for i := range out {
 		v, err := d.value(depth + 1)
@@ -155,14 +179,28 @@ func (d *msgpackDecoder) mapN(n int, depth int) (any, error) {
 	if n > len(d.buf)-d.pos {
 		return nil, fmt.Errorf("%w: truncated msgpack map", ErrFormat)
 	}
+	// An entry is two values: a key and what it maps to.
+	for range 2 {
+		if err := d.claim(n); err != nil {
+			return nil, err
+		}
+	}
 	out := make(map[string]any, n)
 	for i := 0; i < n; i++ {
 		k, err := d.value(depth + 1)
 		if err != nil {
 			return nil, err
 		}
-		ks, ok := k.(string)
-		if !ok {
+		var ks string
+		switch k := k.(type) {
+		case string:
+			ks = k
+		case []any, map[string]any:
+			// Printing an array or a map as a key prints all of it, and each
+			// map that it is nested in as a key prints it again: up to 127
+			// times its size. No JSON object has such a key.
+			return nil, fmt.Errorf("%w: msgpack map key is an array or a map", ErrFormat)
+		default:
 			ks = fmt.Sprint(k)
 		}
 		v, err := d.value(depth + 1)
