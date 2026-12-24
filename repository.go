@@ -600,7 +600,15 @@ func (r *Repository) Ancestry(ctx context.Context, v Version) iter.Seq2[Snapshot
 				id = *si.ParentID
 			}
 		}
+		// Spec v1 has no list of the snapshots to count against: each names
+		// its parent. A snapshot met twice is a cycle all the same.
+		seen := map[SnapshotID]bool{}
 		for {
+			if seen[id] {
+				yield(SnapshotInfo{}, fmt.Errorf("%w: snapshot parents form a cycle at %s", ErrFormat, id))
+				return
+			}
+			seen[id] = true
 			snap, err := r.Snapshot(ctx, id)
 			if err != nil {
 				yield(SnapshotInfo{}, err)
