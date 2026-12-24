@@ -278,8 +278,27 @@ func encodeTxLog(t *txLog) ([]byte, error) {
 	return format.Encode(format.FileTypeTransactionLog, writeSpecVersion, b.FinishedBytes())
 }
 
+// chunkBytes is what a chunk takes in a transaction log besides its
+// coordinates: its offset in the list of its array, its table, which is the
+// offset of its vtable and that of its coordinates, and their count.
+const chunkBytes = 16
+
 // parseTxLog decodes the parts of a transaction log used for conflict
 // detection and diffs.
+//
+// The size of a log does not bound the chunks it lists. Two offsets of a
+// flatbuffer may point at the same table, so that a log of 4 kB in which
+// 2,000 offsets point at one array, whose 2,000 offsets point at one chunk,
+// lists 4,000,000 chunks: half a gigabyte, decoded. A diff holds every
+// chunk of its logs, so that decoding one once, as a snapshot's strings are,
+// would not bound it. No writer shares the tables of a log: upstream's and
+// encodeTxLog write each of them once. So each chunk counts for the bytes
+// it takes in a log that stores it once, and a log is refused when its
+// chunks count for more bytes than it has. Upstream's verifier refuses it
+// when it has visited 50,000,000 tables.
+//
+// The paths of moves are decoded once each when offsets share them (see
+// sharer).
 func parseTxLog(raw []byte, limit int64) (t *txLog, err error) {
 	defer recoverFormat(&err)
 	_, buf, err := format.Decode(raw, format.FileTypeTransactionLog, limit)
@@ -306,6 +325,7 @@ func parseTxLog(raw []byte, limit int64) (t *txLog, err error) {
 	t.updatedArrays = ids(root.UpdatedArraysLength(), root.UpdatedArrays)
 	var uc fbs.ArrayUpdatedChunks
 	var ci fbs.ChunkIndices
+	room := int64(len(buf)) // the bytes that the chunks may still count for
 	for i := 0; i < vecLen(root.UpdatedChunksLength(), buf); i++ {
 		root.UpdatedChunks(&uc, i)
 		need(uc.MissingRequired())
@@ -314,7 +334,11 @@ func parseTxLog(raw []byte, limit int64) (t *txLog, err error) {
 		for j := 0; j < vecLen(uc.ChunksLength(), buf); j++ {
 			uc.Chunks(&ci, j)
 			need(ci.MissingRequired())
-			c := make([]uint32, vecLen(ci.CoordsLength(), buf))
+			n := vecLen(ci.CoordsLength(), buf)
+			if room -= chunkBytes + 4*int64(n); room < 0 {
+				panic(fmt.Sprintf("the chunks listed take more than the %d bytes of the log", len(buf)))
+			}
+			c := make([]uint32, n)
 			for k := range c {
 				c[k] = ci.Coords(k)
 			}
@@ -324,13 +348,14 @@ func parseTxLog(raw []byte, limit int64) (t *txLog, err error) {
 	// As upstream, each move needs all four of its fields, though the
 	// schema does not require them.
 	var mo fbs.MoveOperation
+	paths := newMetadataDecoder(buf, 0)
 	for i := 0; i < vecLen(root.MovedNodesLength(), buf); i++ {
 		root.MovedNodes(&mo, i)
 		from, to := mo.From(), mo.To()
 		if from == nil || to == nil || mo.NodeId(nil) == nil || mo.NodeType() > fbs.NodeTypeArray {
 			panic(fmt.Sprintf("move %d lacks a field or has an unknown node type", i))
 		}
-		t.moved = append(t.moved, Move{From: string(from), To: string(to)})
+		t.moved = append(t.moved, Move{From: paths.text(from, mo.FromAt), To: paths.text(to, mo.ToAt)})
 	}
 	return t, nil
 }

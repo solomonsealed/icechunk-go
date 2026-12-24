@@ -469,12 +469,17 @@ virtual ones once per byte range, inline ones once per manifest.
   decoded with each string and vector decoded once, however many offsets
   point at it; what such a file decodes to shares the slices it holds, and
   its snapshots the maps of their metadata. Strings and vectors that overlap
-  without starting at the same place are each decoded, and manifests and
-  transaction logs are decoded once for each offset: a crafted snapshot of
-  139 kB still lists as 1.2 GiB of nodes, and a crafted repo info file of
-  5 kB still takes 1.2 GiB to open. What is decoded once is still written
-  once for each offset: rewriting a crafted repo info file of 18 kB takes
-  1.8 GiB, and one that would come to more than 2 GiB panics.
+  without starting at the same place are each decoded, and manifests are
+  decoded once for each offset: a crafted snapshot of 139 kB still lists as
+  1.2 GiB of nodes, and a crafted repo info file of 5 kB still takes 1.2 GiB
+  to open. What is decoded once is still written once for each offset:
+  rewriting a crafted repo info file of 18 kB takes 1.8 GiB, and one that
+  would come to more than 2 GiB panics. A transaction log is refused
+  (`ErrFormat`) when the chunks it lists count for more bytes than it has,
+  each for what it takes in a log that stores it once, as every writer
+  does: a diff holds every chunk of its logs, so that decoding a shared one
+  once would not bound it. Upstream reads such a log until its verifier has
+  visited 50,000,000 tables.
 - As upstream's store addresses only the `default` chunk key encoding with
   separator `/`, arrays with other encodings (zarr-go's `v2` and `template`
   included) are created, but writes through `zarr.Array` to them fail, as
