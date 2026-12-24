@@ -123,8 +123,9 @@ func (l *Local) Get(ctx context.Context, key string, opts *GetOptions) ([]byte, 
 		return buf, err
 	}
 	r := opts.Range
-	if r.Offset < 0 || r.Length < 0 || r.Offset+r.Length > st.Size() {
-		return nil, fmt.Errorf("storage: range [%d, %d) out of bounds for %s (size %d)", r.Offset, r.Offset+r.Length, key, st.Size())
+	// Not r.Offset+r.Length > st.Size(): the sum may overflow.
+	if r.Offset < 0 || r.Length < 0 || r.Length > st.Size()-r.Offset {
+		return nil, fmt.Errorf("storage: range of %d bytes at offset %d out of bounds for %s (size %d)", r.Length, r.Offset, key, st.Size())
 	}
 	buf := make([]byte, r.Length)
 	if _, err := f.ReadAt(buf, r.Offset); err != nil {
@@ -206,8 +207,9 @@ func (m *Memory) Get(ctx context.Context, key string, opts *GetOptions) ([]byte,
 		return append([]byte(nil), data...), nil
 	}
 	r := opts.Range
-	if r.Offset < 0 || r.Length < 0 || r.Offset+r.Length > int64(len(data)) {
-		return nil, fmt.Errorf("storage: range [%d, %d) out of bounds for %s (size %d)", r.Offset, r.Offset+r.Length, key, len(data))
+	// Not r.Offset+r.Length > len(data): the sum may overflow.
+	if r.Offset < 0 || r.Length < 0 || r.Length > int64(len(data))-r.Offset {
+		return nil, fmt.Errorf("storage: range of %d bytes at offset %d out of bounds for %s (size %d)", r.Length, r.Offset, key, len(data))
 	}
 	return append([]byte(nil), data[r.Offset:r.Offset+r.Length]...), nil
 }

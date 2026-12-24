@@ -2,6 +2,7 @@ package s3req
 
 import (
 	"errors"
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -61,6 +62,46 @@ func TestGetHeaders(t *testing.T) {
 	})
 	if h["range"] != "bytes=10-14" || h["if-match"] != `"abc"` || h["if-unmodified-since"] != "Tue, 02 Jan 2024 03:04:05 GMT" {
 		t.Errorf("headers = %v", h)
+	}
+}
+
+// A server that ignores Range answers 200 with the whole object, and the
+// range is cut from it. A range that the object does not hold is an error,
+// also when its offset and length add up to more than an int64 holds, or
+// its length is negative. Such a sum wrapped to less than the object's
+// size, and the range was sliced from the object, which panicked: a chunk
+// ref with an offset of 2^63-10 asks for one (#94, from the 23 December
+// 2026 review).
+func TestCheckStatusSlicesRange(t *testing.T) {
+	body := []byte("0123456789")
+	for _, c := range []struct {
+		offset, length int64
+		want           string
+	}{{0, 10, "0123456789"}, {2, 3, "234"}, {9, 1, "9"}, {0, 0, ""}, {10, 0, ""}} {
+		got, err := CheckStatus("chunks/x", 200, body, storage.RangeOf(c.offset, c.length), nil)
+		if err != nil || string(got) != c.want {
+			t.Errorf("%d bytes at %d: %q, %v: want %q", c.length, c.offset, got, err, c.want)
+		}
+	}
+	for _, c := range []struct{ offset, length int64 }{
+		{0, 11}, {5, 6}, {10, 1}, {11, 0}, {-1, 2},
+		{math.MaxInt64 - 9, 10}, // the review's: it ends at 2^63
+		{10, math.MaxInt64 - 9}, {1, math.MaxInt64}, {math.MaxInt64, 1}, {math.MaxInt64, math.MaxInt64},
+		{5, -1}, {0, -1}, {0, math.MinInt64}, {math.MinInt64, 1}, {math.MinInt64, math.MinInt64},
+	} {
+		got, err := CheckStatus("chunks/x", 200, body, storage.RangeOf(c.offset, c.length), nil)
+		if err == nil || !strings.Contains(err.Error(), "outside object of 10 bytes") || got != nil {
+			t.Errorf("%d bytes at %d: %q, %v: want an error for a range outside the object", c.length, c.offset, got, err)
+		}
+	}
+	// No range, or a server that answers 206 with the range: the body as it is.
+	for _, c := range []struct {
+		status int
+		opts   *storage.GetOptions
+	}{{200, nil}, {200, &storage.GetOptions{IfMatch: "v"}}, {206, storage.RangeOf(math.MaxInt64-9, 10)}} {
+		if got, err := CheckStatus("chunks/x", c.status, body, c.opts, nil); err != nil || string(got) != string(body) {
+			t.Errorf("status %d with %+v: %q, %v", c.status, c.opts, got, err)
+		}
 	}
 }
 

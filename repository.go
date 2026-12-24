@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"iter"
+	"math"
 	"net/url"
 	"sort"
 	"strings"
@@ -642,6 +643,12 @@ func (r *Repository) ReadonlySession(ctx context.Context, v Version) (*Session, 
 // fetchChunk reads bytes [off, off+length) of the chunk described by ref.
 // A negative length reads to the end of the chunk.
 func (r *Repository) fetchChunk(ctx context.Context, ref *ChunkRef, off, length int64) ([]byte, error) {
+	// A storage range is an int64 offset and an int64 length. A native or
+	// virtual ref that ends beyond math.MaxInt64 has no such range, and
+	// adding a position in the chunk to its offset can overflow.
+	if ref.Kind != InlineChunk && (ref.Offset > math.MaxInt64 || ref.Length > math.MaxInt64-ref.Offset) {
+		return nil, fmt.Errorf("%w: chunk ref of %d bytes at offset %d ends beyond the largest int64", ErrFormat, ref.Length, ref.Offset)
+	}
 	length, err := rangeLength(off, length, int64(ref.Size()))
 	if err != nil {
 		return nil, err

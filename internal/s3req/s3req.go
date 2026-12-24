@@ -255,8 +255,9 @@ func SliceRange(body []byte, opts *storage.GetOptions) ([]byte, error) {
 		return body, nil
 	}
 	r := opts.Range
-	if r.Offset < 0 || r.Offset+r.Length > int64(len(body)) {
-		return nil, fmt.Errorf("range [%d, %d) outside object of %d bytes", r.Offset, r.Offset+r.Length, len(body))
+	// Not r.Offset+r.Length > len(body): the sum may overflow.
+	if r.Offset < 0 || r.Length < 0 || r.Length > int64(len(body))-r.Offset {
+		return nil, fmt.Errorf("range of %d bytes at offset %d outside object of %d bytes", r.Length, r.Offset, len(body))
 	}
 	return body[r.Offset : r.Offset+r.Length], nil
 }
