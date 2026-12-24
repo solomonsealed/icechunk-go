@@ -168,6 +168,50 @@ func TestStatusChangeWithoutStatus(t *testing.T) {
 	}
 }
 
+// A repository that is open while its stored config is replaced by a
+// FlexBuffer whose string claims 2^63-1 bytes decodes that config on its
+// next ref update, for the ops log's limit, and on its next config change.
+// The decoder panicked on it there, where nothing recovers a panic. It
+// refuses the config instead: the limit is then the default, as for any
+// config that does not decode, and the config change fails (#92, from the
+// 23 December 2026 review).
+func TestConfigWithOversizedStringAfterOpen(t *testing.T) {
+	ctx := context.Background()
+	r, st, c1 := flagRepo(t)
+	// internal/format's longText: a vector of two offsets to one blob, which
+	// use up the decoder's budget, and a string.
+	config := []byte{
+		0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x7F, // 0-7: the string's length; its bytes start at 8
+		5, 'a', 'a', 'a', 'a', 'a', // 8: the blob's length; 9-13: the blob
+		3, 6, 7, 9, // 14: the vector's length; 15-17: offsets back to the blob, the blob and the string
+		25 << 2, 25 << 2, 5<<2 | 3, // 18-20: the elements' types: two blobs and a string whose length has width 8
+		6, 10 << 2, 1, // 21-23: the root: an offset back to the vector, its type and its width
+	}
+	rewriteRepo(t, st, func(doc *repoDoc) { doc.config, doc.hasConfig = config, true })
+
+	if err := r.SetManifestSplitting(ctx, nil); !errors.Is(err, ErrFormat) || !strings.Contains(err.Error(), "decoding repo config") {
+		t.Errorf("set manifest splitting: %v, want ErrFormat from decoding the config", err)
+	}
+	if err := r.CreateTag(ctx, "tagged", c1); err != nil {
+		t.Fatalf("create tag: %v", err)
+	}
+	raw, err := st.Get(ctx, repoInfoPath, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, err := parseRepoDoc(raw, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if doc.tags["tagged"] != c1 || !bytes.Equal(doc.config, config) {
+		t.Errorf("after the tag: tags %v, config %x", doc.tags, doc.config)
+	}
+	// A new Open decodes the config, and fails on the string's length.
+	if _, err := Open(ctx, st, nil); !errors.Is(err, ErrFormat) || !strings.Contains(err.Error(), "flexbuffer length out of bounds") {
+		t.Errorf("open: %v, want ErrFormat for the string's length", err)
+	}
+}
+
 // zstdPanicFrame is the proof of concept of GHSA-fpmh-frq8-7rj8: a frame of
 // two blocks whose second Huffman weight table klauspost/compress read out
 // of bounds, and so panicked, before v1.20.2.

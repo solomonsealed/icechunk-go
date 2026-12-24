@@ -71,12 +71,14 @@ func newFlexReader(buf []byte, describe bool) *flexReader {
 }
 
 // spend counts the n bytes of a vector, map, string or blob about to be
-// decoded, and fails once those decoded add up to more than the buffer.
+// decoded, and fails once those decoded add up to more than the buffer. It
+// fails for a negative n too, a size that overflowed, which would raise the
+// budget.
 func (r *flexReader) spend(n int) error {
-	r.budget -= n
-	if r.budget < 0 {
+	if n < 0 || n > r.budget {
 		return fmt.Errorf("%w: flexbuffer of %d bytes decodes to more than it holds (offsets share a vector, map or blob)", ErrFormat, len(r.buf))
 	}
+	r.budget -= n
 	return nil
 }
 
@@ -143,7 +145,8 @@ func (r *flexReader) root() (any, error) {
 func validWidth(w int) bool { return w == 1 || w == 2 || w == 4 || w == 8 }
 
 func (r *flexReader) bounds(off, n int) error {
-	if off < 0 || n < 0 || off+n > len(r.buf) {
+	// Not off+n > len(r.buf): the sum may overflow.
+	if off < 0 || n < 0 || n > len(r.buf)-off {
 		return fmt.Errorf("%w: flexbuffer read out of bounds", ErrFormat)
 	}
 	return nil
@@ -255,11 +258,10 @@ func (r *flexReader) plain(ref flexRef, depth int) (any, error) {
 		if s, ok := r.texts[textAt{data, w}]; ok && ref.typ == fbtString {
 			return s, nil
 		}
-		u, err := r.uint(data-w, w)
+		n, err := r.length(data, w)
 		if err != nil {
 			return nil, err
 		}
-		n := int(u)
 		if err := r.bounds(data, n); err != nil {
 			return nil, err
 		}
