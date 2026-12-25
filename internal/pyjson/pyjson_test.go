@@ -30,6 +30,9 @@ var docs = []string{
 	`{"attributes": {"m": "E+999999990E+99999999000E+999999991", "n": [NaN, 1E+999999992, -Infinity, 2E+9999999900]}}`,
 	`{"attributes": {"m": "E+99999999", "n": Infinity}, "E+999999990": "E+999999991"}`,
 	`{"attributes": "E+999999990000"}`,
+	// E+99999999 occurs ten times, so the mark of NaN is 1E+9999999900.
+	// Without the zero that pads it, the string would hold it.
+	`{"attributes": {"m": "` + strings.Repeat("1E+9999999901", 10) + `", "n": NaN}}`,
 	`{"attributes": {"n": -NaN}}`,
 	`{"attributes": {"n": NaN1}}`,
 	`{"attributes": {"n": NaNx}}`,
