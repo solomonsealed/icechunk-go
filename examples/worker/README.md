@@ -9,11 +9,11 @@ store that any Zarr client can read.
 | `GET /` | spec version, branches and tags |
 | `GET /log?ref=main&limit=50` | commit history with metadata |
 | `GET /nodes?ref=main` | arrays and groups: shape, dtype, chunking, attributes |
-| `GET /array/<path>?ref=main&slice=0:10,5` | values as JSON (`null` for NaN/Inf); `&format=binary` for raw little-endian bytes with `x-shape`/`x-dtype` headers |
+| `GET /array/<path>?ref=main&slice=0:10,5` | values as JSON (`null` for NaN/Inf, bytes in base64); `&format=binary` for raw little-endian bytes with `x-shape`/`x-dtype` headers |
 | `GET /chunks/<path>?ref=main` | chunk references (inline / native / virtual) |
 | `GET /zarr/<ref>/<key>` | Zarr v3 key/value store with `Range` support; `<ref>` is a branch, tag or snapshot id |
-| `POST /arrays/<path>?branch=main` | create an array (JSON spec: `shape`, `chunk_shape`, `shard_shape`, `data_type`, `fill_value`, `codecs`, `dimension_names`, `attributes`) and commit; needs `WRITE_TOKEN` |
-| `PUT /array/<path>?branch=main` | write `{"start": [...], "shape": [...], "data": [...]}` (flat, C order) and commit, rebasing onto concurrent commits; needs `WRITE_TOKEN` |
+| `POST /arrays/<path>?branch=main` | create an array (JSON spec: `shape`, `chunk_shape`, `shard_shape`, `data_type`, `fill_value` (base64 for `variable_length_bytes`, as in `zarr.json`), `codecs`, `dimension_names`, `attributes`) and commit; needs `WRITE_TOKEN` |
+| `PUT /array/<path>?branch=main` | write `{"start": [...], "shape": [...], "data": [...]}` (flat, C order, `variable_length_bytes` in base64) and commit, rebasing onto concurrent commits; needs `WRITE_TOKEN` |
 
 ```sh
 curl -X POST -H "Authorization: Bearer $TOKEN" "$WORKER/arrays/weather/temp" \

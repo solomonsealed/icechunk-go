@@ -8,7 +8,9 @@ import (
 	"testing"
 
 	icechunk "github.com/solomonsealed/icechunk-go"
+	"github.com/solomonsealed/icechunk-go/icezarr"
 	"github.com/solomonsealed/icechunk-go/storage"
+	zarr "github.com/solomonsealed/zarr-go"
 )
 
 // countingLocal is local storage that counts reads by key.
@@ -48,6 +50,41 @@ func TestInfoReadsRepoInfoOnce(t *testing.T) {
 	} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("info output lacks %q:\n%s", want, out.String())
+		}
+	}
+}
+
+// read -json prints variable-length bytes in base64: JSON strings cannot
+// hold those that are not UTF-8.
+func TestReadJSONBytes(t *testing.T) {
+	ctx := context.Background()
+	repo, err := icechunk.Create(ctx, storage.NewMemory(nil), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := repo.WritableSession(ctx, "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	arr, err := icezarr.CreateArray(ctx, s, "b", zarr.ArraySpec{Shape: []uint64{3}, DataType: "variable_length_bytes"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nd, err := zarr.FromValues([]uint64{3}, arr.DataType(), []string{"\xff\xfe\x00A", "", "ok"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := arr.Write(ctx, []uint64{0}, nd); err != nil {
+		t.Fatal(err)
+	}
+	for sel, want := range map[string]string{
+		"":    `{"shape":[3],"dtype":"variable_length_bytes","data":["//4AQQ==","","b2s="]}`,
+		"0:0": `{"shape":[0],"dtype":"variable_length_bytes","data":[]}`,
+	} {
+		var out bytes.Buffer
+		read(ctx, &out, s, "b", sel, true)
+		if got := out.String(); got != want+"\n" {
+			t.Errorf("read -json -slice %q printed %swant %s", sel, got, want)
 		}
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"context"
 	"crypto/subtle"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -26,7 +27,9 @@ import (
 // The array spec has the fields shape, chunk_shape, shard_shape,
 // data_type, fill_value, codecs, dimension_names and attributes. Data is a
 // flat list in C order: numbers ("NaN", "Infinity" or null for special
-// floats), booleans, strings, or [re, im] pairs for complex types.
+// floats), booleans, strings, base64 strings for variable_length_bytes, or
+// [re, im] pairs for complex types. The fill_value of variable_length_bytes
+// is base64 too, as in zarr.json.
 
 func (s *Service) authorized(r *Request) error {
 	if s.WriteToken == "" {
@@ -91,6 +94,21 @@ func scalarFromJSON(v any) any {
 	return v
 }
 
+// fillFromJSON converts the fill_value of an array spec to one for
+// zarr.ArraySpec, which takes a string for variable_length_bytes as the
+// bytes themselves and not as their base64.
+func fillFromJSON(dataType string, v any) (any, error) {
+	dt, err := zarr.ParseDataType(dataType) // CreateArray reports the error
+	if err != nil || dt.Kind != zarr.KindBytes || v == nil {
+		return scalarFromJSON(v), nil
+	}
+	b, ok := bytesFromJSON(v)
+	if !ok {
+		return nil, fmt.Errorf("fill_value: expected a base64 string, got %v", v)
+	}
+	return b, nil
+}
+
 func toF64(v any) (float64, bool) {
 	switch x := v.(type) {
 	case float64:
@@ -123,9 +141,13 @@ func (s *Service) write(ctx context.Context, r *Request) (*Response, error) {
 		if err := decodeJSON(r.Body, &spec); err != nil {
 			return nil, err
 		}
+		fill, err := fillFromJSON(spec.DataType, spec.FillValue)
+		if err != nil {
+			return nil, badRequest("%v", err)
+		}
 		as := zarr.ArraySpec{
 			Shape: spec.Shape, ChunkShape: spec.ChunkShape, ShardShape: spec.ShardShape, DataType: spec.DataType,
-			FillValue: scalarFromJSON(spec.FillValue), Codecs: spec.Codecs, DimensionNames: spec.DimensionNames, Attributes: spec.Attributes,
+			FillValue: fill, Codecs: spec.Codecs, DimensionNames: spec.DimensionNames, Attributes: spec.Attributes,
 		}
 		target := strings.TrimPrefix(path, "/arrays/")
 		if _, err := icezarr.CreateArray(ctx, session, target, as, nil); err != nil {
@@ -192,8 +214,10 @@ func ndFromJSON(dt zarr.DataType, shape []uint64, data []any) (*zarr.NDArray, er
 	var nd *zarr.NDArray
 	var err error
 	switch {
-	case dt.Variable():
+	case dt.Kind == zarr.KindString:
 		nd, err = fromEach(shape, dt, data, "a string", func(v any) (string, bool) { s, ok := v.(string); return s, ok })
+	case dt.Kind == zarr.KindBytes:
+		nd, err = fromEach(shape, dt, data, "a base64 string", bytesFromJSON)
 	case dt.Kind == zarr.KindBool:
 		nd, err = fromEach(shape, dt, data, "a boolean", func(v any) (bool, bool) { b, ok := v.(bool); return b, ok })
 	// Floats and complex numbers are written as float32 or float64 parts.
@@ -233,6 +257,20 @@ func ndFromJSON(dt zarr.DataType, shape []uint64, data []any) (*zarr.NDArray, er
 	}
 	nd.DataType = dt // e.g. datetime64 stored as int64
 	return nd, nil
+}
+
+var strictBase64 = base64.StdEncoding.Strict()
+
+// bytesFromJSON decodes base64 as GET /array writes it, and nothing else,
+// so that text sent in its place fails wherever the two can be told apart.
+// The decoder would skip line breaks.
+func bytesFromJSON(v any) ([]byte, bool) {
+	s, ok := v.(string)
+	if !ok || strings.ContainsAny(s, "\r\n") {
+		return nil, false
+	}
+	b, err := strictBase64.DecodeString(s)
+	return b, err == nil
 }
 
 // fromEach builds an NDArray of type dt from data, converting each value

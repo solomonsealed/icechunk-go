@@ -4,10 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"net/url"
+	"slices"
+	"strconv"
+	"strings"
 	"testing"
 
 	icechunk "github.com/solomonsealed/icechunk-go"
+	"github.com/solomonsealed/icechunk-go/icezarr"
 	"github.com/solomonsealed/icechunk-go/storage"
+	zarr "github.com/solomonsealed/zarr-go"
 )
 
 func do(t *testing.T, s *Service, method, target, token, body string) *Response {
@@ -61,5 +66,188 @@ func TestWriteEndpoints(t *testing.T) {
 	// Parent groups were created like zarr-python does.
 	if r := get(t, s, "/zarr/main/weather/zarr.json", nil); r.Status != 200 {
 		t.Errorf("parent group: %d", r.Status)
+	}
+}
+
+// notUTF8 are elements of a variable_length_bytes array, the first and the
+// last not valid UTF-8, and notUTF8JSON is what GET /array answers for them.
+var notUTF8 = []string{"\xff\xfe\x00A", "", "ok", "é", "\x80"}
+
+const notUTF8JSON = `{"shape":[5],"dtype":"variable_length_bytes","data":["//4AQQ==","","b2s=","w6k=","gA=="]}`
+
+// bytesService serves a repository with two variable_length_bytes arrays:
+// the library has written notUTF8 to "from" and nothing to "to".
+func bytesService(t *testing.T) (*Service, *storage.Memory) {
+	t.Helper()
+	ctx := context.Background()
+	st := storage.NewMemory(nil)
+	repo, err := icechunk.Create(ctx, st, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sess, err := repo.WritableSession(ctx, "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec := zarr.ArraySpec{Shape: []uint64{5}, ChunkShape: []uint64{2}, DataType: "variable_length_bytes"}
+	if _, err := icezarr.CreateArray(ctx, sess, "to", spec, nil); err != nil {
+		t.Fatal(err)
+	}
+	from, err := icezarr.CreateArray(ctx, sess, "from", spec, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nd, err := zarr.FromValues(spec.Shape, from.DataType(), notUTF8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := from.Write(ctx, []uint64{0}, nd); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sess.Commit(ctx, "bytes", nil); err != nil {
+		t.Fatal(err)
+	}
+	return &Service{Repo: repo, WriteToken: "secret"}, st
+}
+
+// repoState is the tip of main and the keys of every stored object.
+func repoState(t *testing.T, s *Service, st *storage.Memory) (icechunk.SnapshotID, []string) {
+	t.Helper()
+	ctx := context.Background()
+	id, err := s.Repo.LookupBranch(ctx, "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys, err := st.List(ctx, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id, keys
+}
+
+// storedBytes reads a variable_length_bytes array on main with the library.
+func storedBytes(t *testing.T, s *Service, path string) []string {
+	t.Helper()
+	ctx := context.Background()
+	sess, err := s.Repo.ReadonlySession(ctx, icechunk.AtBranch("main"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	arr, err := icezarr.OpenArray(ctx, sess, path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nd, err := arr.ReadAll(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return nd.Strings
+}
+
+// PUT /array takes what GET /array answers for variable_length_bytes and
+// stores the same bytes (#107).
+func TestBytesRoundTrip(t *testing.T) {
+	s, _ := bytesService(t)
+	r := get(t, s, "/array/from", nil)
+	if r.Status != 200 || string(r.Body) != notUTF8JSON {
+		t.Fatalf("GET: %d %s, want %s", r.Status, r.Body, notUTF8JSON)
+	}
+	if r := do(t, s, "PUT", "/array/to", "secret", string(r.Body)); r.Status != 201 {
+		t.Fatalf("PUT of that answer: %d %s", r.Status, r.Body)
+	}
+	if got := storedBytes(t, s, "to"); !slices.Equal(got, notUTF8) {
+		t.Errorf("PUT stored %q, want %q", got, notUTF8)
+	}
+	if r := get(t, s, "/array/to", nil); string(r.Body) != notUTF8JSON {
+		t.Errorf("GET after PUT: %s, want %s", r.Body, notUTF8JSON)
+	}
+
+	// An array without elements. A PUT to one has nothing to commit, so it
+	// has to end as it does for any other type.
+	status := map[string]int{}
+	for _, dt := range []string{"int8", "variable_length_bytes"} {
+		target := "/array/empty/" + dt
+		if r := do(t, s, "POST", "/arrays/empty/"+dt, "secret", `{"shape":[0],"data_type":"`+dt+`"}`); r.Status != 201 {
+			t.Fatalf("create %s: %d %s", dt, r.Status, r.Body)
+		}
+		r := get(t, s, target, nil)
+		if want := `{"shape":[0],"dtype":"` + dt + `","data":[]}`; string(r.Body) != want {
+			t.Errorf("GET without elements: %s, want %s", r.Body, want)
+		}
+		r = do(t, s, "PUT", target, "secret", string(r.Body))
+		status[dt] = r.Status
+		t.Logf("PUT to %s without elements: %d %s", dt, r.Status, r.Body)
+	}
+	if status["variable_length_bytes"] != status["int8"] {
+		t.Errorf("PUT without elements: status %v, want the same", status)
+	}
+}
+
+// PUT /array refuses what is not base64 for variable_length_bytes, and
+// stores nothing then.
+func TestBytesNotBase64(t *testing.T) {
+	s, st := bytesService(t)
+	id, keys := repoState(t, s, st)
+	for _, elem := range []string{
+		`"ok"`, `"é"`, `"some text"`,
+		`"b2s"`,                  // no padding
+		`"b2t="`,                 // padding bits that are not zero
+		`"b2s=b2s="`,             // two values
+		`"__4AQQ=="`,             // the URL alphabet
+		`"b2s=\n"`, `"b2\r\ns="`, // line breaks, which Go's decoder skips
+		`null`, `1`, `["b2s="]`,
+	} {
+		// The two elements before it are good, and fill another chunk.
+		r := do(t, s, "PUT", "/array/from", "secret", `{"shape":[3],"data":["b2s=","b2s=",`+elem+`]}`)
+		if r.Status != 400 || !strings.Contains(string(r.Body), "expected a base64 string") {
+			t.Errorf("PUT of %s: %d %s, want 400 and a message that asks for base64", elem, r.Status, r.Body)
+		}
+	}
+	if gotID, gotKeys := repoState(t, s, st); gotID != id || !slices.Equal(gotKeys, keys) {
+		t.Errorf("refused writes left main at %s with the objects %q, want %s and %q", gotID, gotKeys, id, keys)
+	}
+	if got := storedBytes(t, s, "from"); !slices.Equal(got, notUTF8) {
+		t.Errorf("refused writes changed the array to %q", got)
+	}
+}
+
+// POST /arrays takes the fill_value of variable_length_bytes in base64, as
+// zarr.json has it, and refuses anything else.
+func TestBytesFillValue(t *testing.T) {
+	s, st := bytesService(t)
+	create := func(path, dataType, fill string) *Response {
+		return do(t, s, "POST", "/arrays/"+path, "secret", `{"shape":[1],"data_type":"`+dataType+`","fill_value":`+fill+`}`)
+	}
+	for i, tc := range []struct{ dataType, fill, want, inZarrJSON string }{
+		{"variable_length_bytes", `"//4AQQ=="`, "\xff\xfe\x00A", `"//4AQQ=="`},
+		{"bytes", `"//4AQQ=="`, "\xff\xfe\x00A", `"//4AQQ=="`},                 // the type's name in the Zarr registry
+		{"variable_length_bytes", `"Infinity"`, "\"w\xe2\x9e+r", `"Infinity"`}, // not a number here
+		{"variable_length_bytes", `""`, "", `""`},
+		{"variable_length_bytes", `null`, "", `""`},
+	} {
+		path := "fill/" + strconv.Itoa(i)
+		if r := create(path, tc.dataType, tc.fill); r.Status != 201 {
+			t.Errorf("fill_value %s for %s: %d %s", tc.fill, tc.dataType, r.Status, r.Body)
+			continue
+		}
+		var doc struct {
+			FillValue json.RawMessage `json:"fill_value"`
+		}
+		if err := json.Unmarshal(get(t, s, "/zarr/main/"+path+"/zarr.json", nil).Body, &doc); err != nil || string(doc.FillValue) != tc.inZarrJSON {
+			t.Errorf("fill_value %s: zarr.json has %s, want %s (%v)", tc.fill, doc.FillValue, tc.inZarrJSON, err)
+		}
+		if got := storedBytes(t, s, path); !slices.Equal(got, []string{tc.want}) {
+			t.Errorf("fill_value %s reads as %q, want %q", tc.fill, got, tc.want)
+		}
+	}
+	id, keys := repoState(t, s, st)
+	for i, fill := range []string{`"a"`, `"é"`, `"NaN"`, `"b2s=\n"`, `7`, `[1,2]`} {
+		r := create("refused/"+strconv.Itoa(i), "variable_length_bytes", fill)
+		if r.Status != 400 || !strings.Contains(string(r.Body), "fill_value: expected a base64 string") {
+			t.Errorf("fill_value %s: %d %s, want 400 and a message that asks for base64", fill, r.Status, r.Body)
+		}
+	}
+	if gotID, gotKeys := repoState(t, s, st); gotID != id || !slices.Equal(gotKeys, keys) {
+		t.Errorf("refused arrays left main at %s with the objects %q, want %s and %q", gotID, gotKeys, id, keys)
 	}
 }
