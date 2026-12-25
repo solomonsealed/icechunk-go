@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"context"
 	"crypto/subtle"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -26,7 +27,8 @@ import (
 // The array spec has the fields shape, chunk_shape, shard_shape,
 // data_type, fill_value, codecs, dimension_names and attributes. Data is a
 // flat list in C order: numbers ("NaN", "Infinity" or null for special
-// floats), booleans, strings, or [re, im] pairs for complex types.
+// floats), booleans, strings, base64 strings for variable_length_bytes, or
+// [re, im] pairs for complex types.
 
 func (s *Service) authorized(r *Request) error {
 	if s.WriteToken == "" {
@@ -192,8 +194,10 @@ func ndFromJSON(dt zarr.DataType, shape []uint64, data []any) (*zarr.NDArray, er
 	var nd *zarr.NDArray
 	var err error
 	switch {
-	case dt.Variable():
+	case dt.Kind == zarr.KindString:
 		nd, err = fromEach(shape, dt, data, "a string", func(v any) (string, bool) { s, ok := v.(string); return s, ok })
+	case dt.Kind == zarr.KindBytes:
+		nd, err = fromEach(shape, dt, data, "a base64 string", bytesFromJSON)
 	case dt.Kind == zarr.KindBool:
 		nd, err = fromEach(shape, dt, data, "a boolean", func(v any) (bool, bool) { b, ok := v.(bool); return b, ok })
 	// Floats and complex numbers are written as float32 or float64 parts.
@@ -233,6 +237,20 @@ func ndFromJSON(dt zarr.DataType, shape []uint64, data []any) (*zarr.NDArray, er
 	}
 	nd.DataType = dt // e.g. datetime64 stored as int64
 	return nd, nil
+}
+
+var strictBase64 = base64.StdEncoding.Strict()
+
+// bytesFromJSON decodes base64 as GET /array writes it, and nothing else,
+// so that text sent in its place fails wherever the two can be told apart.
+// The decoder would skip line breaks.
+func bytesFromJSON(v any) ([]byte, bool) {
+	s, ok := v.(string)
+	if !ok || strings.ContainsAny(s, "\r\n") {
+		return nil, false
+	}
+	b, err := strictBase64.DecodeString(s)
+	return b, err == nil
 }
 
 // fromEach builds an NDArray of type dt from data, converting each value

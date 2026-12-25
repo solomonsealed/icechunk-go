@@ -4,7 +4,8 @@
 //	GET /log?ref=main&limit=50     commit history
 //	GET /nodes?ref=main            arrays and groups with shape, dtype, chunking
 //	GET /array/<path>?ref=main&slice=0:10,5
-//	                               array values as JSON (or raw bytes with format=binary);
+//	                               array values as JSON, with bytes in base64
+//	                               (or raw bytes with format=binary);
 //	                               slices may have steps ("::2") and integer or boolean
 //	                               lists ("[3, 0, 7]"), as in NumPy
 //	GET /chunks/<path>?ref=main    chunk references (inline / native / virtual)
@@ -18,6 +19,9 @@
 //
 //	POST /arrays/<path>?branch=main&message=...   create an array (JSON spec)
 //	PUT  /array/<path>?branch=main&message=...    write a region (JSON values)
+//
+// PUT takes the elements of a variable_length_bytes array in base64, as GET
+// returns them.
 //
 // <ref> is a branch, a tag or a snapshot id (tried in that order); in
 // /zarr/ paths, escape "/" inside ref names as %2F. The

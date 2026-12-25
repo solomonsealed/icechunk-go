@@ -143,7 +143,7 @@ func main() {
 		os.Stdout.Write(b)
 	case "read":
 		need(args, 2)
-		read(ctx, session(ctx, repo, *ref), args[1], *sel, *asJSON)
+		read(ctx, os.Stdout, session(ctx, repo, *ref), args[1], *sel, *asJSON)
 	case "chunks":
 		need(args, 2)
 		i := 0
@@ -322,7 +322,7 @@ func ls(s *icechunk.Session) {
 	}
 }
 
-func read(ctx context.Context, s *icechunk.Session, path, sel string, asJSON bool) {
+func read(ctx context.Context, w io.Writer, s *icechunk.Session, path, sel string, asJSON bool) {
 	arr, err := icezarr.OpenArray(ctx, s, path, nil)
 	check(err)
 	selectors, err := zarr.ParseSelector(sel)
@@ -333,13 +333,13 @@ func read(ctx context.Context, s *icechunk.Session, path, sel string, asJSON boo
 	if asJSON {
 		b, err := json.Marshal(nd)
 		check(err)
-		fmt.Println(string(b))
+		fmt.Fprintln(w, string(b))
 		return
 	}
 	vals, err := nd.Values()
 	check(err)
-	fmt.Printf("%s %v\n", nd.DataType.Name, shape)
-	printNested(os.Stdout, vals, shape)
+	fmt.Fprintf(w, "%s %v\n", nd.DataType.Name, shape)
+	printNested(w, vals, shape)
 }
 
 // printNested prints values with one line per innermost row.

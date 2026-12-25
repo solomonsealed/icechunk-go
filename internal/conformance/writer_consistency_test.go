@@ -774,7 +774,8 @@ func (h *httpRunner) apply(ctx context.Context, st step) (string, error) {
 }
 
 // valuesJSON encodes elements as the PUT /array body takes them: numbers
-// ("NaN" and "Infinity" as strings), booleans, strings, [re, im] pairs.
+// ("NaN" and "Infinity" as strings), booleans, strings, bytes in base64,
+// [re, im] pairs.
 func valuesJSON(nd *zarr.NDArray) ([]any, error) {
 	vals, err := nd.Values()
 	if err != nil {
@@ -798,6 +799,11 @@ func valuesJSON(nd *zarr.NDArray) ([]any, error) {
 			out[i] = []any{num(float64(real(x))), num(float64(imag(x)))}
 		case complex128:
 			out[i] = []any{num(real(x)), num(imag(x))}
+		case string:
+			out[i] = x
+			if nd.DataType.Kind == zarr.KindBytes {
+				out[i] = []byte(x) // base64 in JSON
+			}
 		default:
 			out[i] = x
 		}
@@ -1348,6 +1354,46 @@ func TestWriterScenarios(t *testing.T) {
 			})
 		}
 	}
+}
+
+// TestHTTPWritesBytes makes the variable_length_bytes array of the scenario
+// "arrays" through the HTTP write endpoints, which take its elements in
+// base64 (no scenario marked "http" has such an array). It must be the array
+// icechunk-python made, chunk bytes included.
+func TestHTTPWritesBytes(t *testing.T) {
+	const path = "/plain/vbytes"
+	scenarios, _ := loadScenarios(t)
+	var write step
+	for _, st := range parseSteps(t, scenarios["arrays"]) {
+		if st.Op == "write" && st.Path == path {
+			write = st
+		}
+	}
+	write.Session = ""
+	spec := &arraySpecJSON{Shape: []uint64{5}, Chunks: []uint64{2}, DataType: "variable_length_bytes",
+		FillValue: "", Codecs: []zarr.CodecSpec{{Name: "vlen-bytes"}}}
+	dir := filepath.Join(t.TempDir(), "repo")
+	_, errs := runGo(t, "", scenario{}, dir, []step{
+		{Op: "open", Branch: "main"}, {Op: "create_array", Path: path, Spec: spec}, {Op: "commit", Message: "create"},
+		{Op: "open", Branch: "main"}, write, {Op: "commit", Message: "write"},
+	}, "http")
+	if err := errors.Join(errs...); err != nil {
+		t.Fatal(err)
+	}
+	got, err := canonicalOf(context.Background(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	node := func(repo map[string]any, snapshot string) any {
+		snap, _ := repo["snapshots"].(map[string]any)[snapshot].(map[string]any)
+		nodes, _ := snap["nodes"].(map[string]any)
+		if nodes[path] == nil {
+			t.Fatalf("snapshot %q has no %s", snapshot, path)
+		}
+		return nodes[path]
+	}
+	want := loadRecordedRun(t, "arrays").Canonical
+	expectSame(t, path+" written through HTTP", node(want, "create arrays"), node(got, "write"))
 }
 
 // ---------------------------------------------------------------------------
