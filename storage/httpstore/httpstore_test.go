@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"html"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -112,6 +113,37 @@ func TestHTTPStoreConditionalAndRangeFallback(t *testing.T) {
 	opts.IfMatch = "v2"
 	if _, err := st.Get(ctx, "x", opts); !errors.Is(err, storage.ErrPreconditionFailed) {
 		t.Errorf("precondition: %v", err)
+	}
+}
+
+// A range that no object has is an error before any request. One that ends
+// beyond 2^63-1 was asked for as "bytes=2--9223372036854775808", which a
+// server may ignore and send the whole object (#105).
+func TestInvalidRangeIsNotRequested(t *testing.T) {
+	ctx := context.Background()
+	var asked []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked = append(asked, r.Header.Get("Range"))
+		w.Write([]byte("0123456789")) // ignores Range, always 200
+	}))
+	defer srv.Close()
+	for name, st := range map[string]storage.Storage{
+		"HTTP": httpstore.New(srv.URL, nil),
+		"S3":   httpstore.NewS3(storage.S3Config{Bucket: "bucket", Endpoint: srv.URL, AccessKeyID: "AK", SecretAccessKey: "SK"}, nil),
+	} {
+		asked = nil
+		for _, c := range [][2]int64{{math.MaxInt64 - 9, 10}, {math.MaxInt64 - 9, 11}, {2, math.MaxInt64}, {-5, 10}, {5, -1}} {
+			data, err := st.Get(ctx, "object", storage.RangeOf(c[0], c[1]))
+			if err == nil || !strings.Contains(err.Error(), "GET object: invalid range") || data != nil {
+				t.Errorf("%s: %d bytes at %d: %q, %v: want an invalid range", name, c[1], c[0], data, err)
+			}
+		}
+		if len(asked) != 0 {
+			t.Errorf("%s: asked for %q", name, asked)
+		}
+		if data, err := st.Get(ctx, "object", storage.RangeOf(2, 3)); err != nil || string(data) != "234" || !slices.Equal(asked, []string{"bytes=2-4"}) {
+			t.Errorf("%s: 3 bytes at 2: %q, %v, asked for %q", name, data, err, asked)
+		}
 	}
 }
 

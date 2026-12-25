@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"encoding/xml"
 	"fmt"
+	"math"
 	"net/url"
 	"slices"
 	"sort"
@@ -104,7 +105,11 @@ func Get(c *Config, key string, opts *storage.GetOptions, now time.Time) (Reques
 	if err != nil {
 		return Request{}, err
 	}
-	r := Request{Method: "GET", URL: base + path, Header: GetHeaders(opts)}
+	header, err := GetHeaders(opts)
+	if err != nil {
+		return Request{}, fmt.Errorf("s3: GET %s: %w", key, err)
+	}
+	r := Request{Method: "GET", URL: base + path, Header: header}
 	sign(c, &r, host, path, "", now)
 	return r, nil
 }
@@ -208,13 +213,19 @@ func hmacSHA256(key []byte, data string) []byte {
 	return h.Sum(nil)
 }
 
-// GetHeaders returns the Range and conditional headers for a read.
-func GetHeaders(opts *storage.GetOptions) map[string]string {
+// GetHeaders returns the Range and conditional headers for a read. No object
+// has a range with a negative offset or length, or one that ends beyond
+// math.MaxInt64: those are errors. Their headers can be malformed, and a
+// server may answer a malformed Range with the whole object.
+func GetHeaders(opts *storage.GetOptions) (map[string]string, error) {
 	h := map[string]string{}
 	if opts == nil {
-		return h
+		return h, nil
 	}
 	if r := opts.Range; r != nil {
+		if r.Offset < 0 || r.Length < 0 || r.Length > math.MaxInt64-r.Offset {
+			return nil, fmt.Errorf("invalid range of %d bytes at offset %d", r.Length, r.Offset)
+		}
 		h["range"] = "bytes=" + strconv.FormatInt(r.Offset, 10) + "-" + strconv.FormatInt(r.Offset+r.Length-1, 10)
 	}
 	if opts.IfMatch != "" {
@@ -227,7 +238,7 @@ func GetHeaders(opts *storage.GetOptions) map[string]string {
 	if !opts.IfUnmodifiedSince.IsZero() {
 		h["if-unmodified-since"] = opts.IfUnmodifiedSince.UTC().Format(httpTimeFormat)
 	}
-	return h
+	return h, nil
 }
 
 // ParseList decodes a ListObjectsV2 response.

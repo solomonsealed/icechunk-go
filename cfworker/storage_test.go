@@ -9,6 +9,7 @@ package cfworker
 import (
 	"context"
 	"errors"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -245,6 +246,26 @@ func fakeFetch(t *testing.T, respond func(method string) (status int, headers ma
 	js.Global().Set("fetch", fn)
 	t.Cleanup(func() { js.Global().Set("fetch", old); fn.Release() })
 	return &seen
+}
+
+// A range that ends beyond 2^63-1 is an error before any fetch (#105).
+func TestInvalidRangeIsNotFetched(t *testing.T) {
+	ctx := context.Background()
+	seen := fakeFetch(t, func(string) (int, map[string]any) { return 200, map[string]any{} })
+	for name, st := range map[string]storage.Storage{
+		"HTTP": NewHTTP("https://objects.example", nil),
+		"S3":   NewS3(storage.S3Config{Bucket: "b", Endpoint: "https://s3.example", AccessKeyID: "AK", SecretAccessKey: "SK"}),
+	} {
+		*seen = nil
+		if data, err := st.Get(ctx, "object", storage.RangeOf(math.MaxInt64-9, 11)); err == nil || !strings.Contains(err.Error(), "invalid range") || data != nil || len(*seen) != 0 {
+			t.Errorf("%s: 11 bytes at 2^63-10: %q, %v after %v", name, data, err, *seen)
+		}
+		// The fake answers with no bytes: only the request matters here.
+		st.Get(ctx, "object", storage.RangeOf(2, 3))
+		if len(*seen) != 1 || (*seen)[0]["range"] != "bytes=2-4" {
+			t.Errorf("%s: 3 bytes at 2: fetched %v", name, *seen)
+		}
+	}
 }
 
 func TestS3PutHeadersAndReadBack(t *testing.T) {

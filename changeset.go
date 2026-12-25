@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"sort"
 	"strings"
 	"time"
@@ -646,13 +647,20 @@ type VirtualRef struct {
 	LastModified time.Time
 }
 
-// SetVirtualRef stores a virtual chunk reference.
+// SetVirtualRef stores a virtual chunk reference. One that ends beyond
+// math.MaxInt64 is refused: reading its chunk would fail with ErrFormat.
+// Upstream stores it unless it is empty. Its readers add Offset and Length as
+// uint64, and where that wraps they can return other bytes of the object for
+// part of the chunk.
 func (s *Session) SetVirtualRef(ctx context.Context, path string, coords []uint32, v VirtualRef) error {
 	if _, err := s.writable(); err != nil {
 		return err
 	}
 	if !strings.Contains(v.Location, "://") {
 		return fmt.Errorf("icechunk: virtual chunk location %q is not an absolute URL", v.Location)
+	}
+	if v.Offset > math.MaxInt64 || v.Length > math.MaxInt64-v.Offset {
+		return fmt.Errorf("icechunk: virtual chunk of %d bytes at offset %d ends beyond the largest int64", v.Length, v.Offset)
 	}
 	n, err := s.arrayNode(path)
 	if err != nil {

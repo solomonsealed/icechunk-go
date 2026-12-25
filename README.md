@@ -432,6 +432,9 @@ virtual ones once per byte range, inline ones once per manifest.
   icechunk-python). It does not compress virtual chunk locations, amend
   commits, move nodes, change status, feature flags or configuration other
   than manifest splitting, or run garbage collection and expiration.
+  It refuses a virtual reference whose offset plus length is more than
+  2^63-1 (upstream stores it unless it is empty), and reading the chunk of
+  one in a manifest fails with `ErrFormat`.
   Virtual references are not checked against the repository's configured
   virtual chunk containers.
 - Reads do not consult those containers either:
