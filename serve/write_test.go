@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -207,5 +208,46 @@ func TestBytesNotBase64(t *testing.T) {
 	}
 	if got := storedBytes(t, s, "from"); !slices.Equal(got, notUTF8) {
 		t.Errorf("refused writes changed the array to %q", got)
+	}
+}
+
+// POST /arrays takes the fill_value of variable_length_bytes in base64, as
+// zarr.json has it, and refuses anything else.
+func TestBytesFillValue(t *testing.T) {
+	s, st := bytesService(t)
+	create := func(path, dataType, fill string) *Response {
+		return do(t, s, "POST", "/arrays/"+path, "secret", `{"shape":[1],"data_type":"`+dataType+`","fill_value":`+fill+`}`)
+	}
+	for i, tc := range []struct{ dataType, fill, want, inZarrJSON string }{
+		{"variable_length_bytes", `"//4AQQ=="`, "\xff\xfe\x00A", `"//4AQQ=="`},
+		{"bytes", `"//4AQQ=="`, "\xff\xfe\x00A", `"//4AQQ=="`},                 // the type's name in the Zarr registry
+		{"variable_length_bytes", `"Infinity"`, "\"w\xe2\x9e+r", `"Infinity"`}, // not a number here
+		{"variable_length_bytes", `""`, "", `""`},
+		{"variable_length_bytes", `null`, "", `""`},
+	} {
+		path := "fill/" + strconv.Itoa(i)
+		if r := create(path, tc.dataType, tc.fill); r.Status != 201 {
+			t.Errorf("fill_value %s for %s: %d %s", tc.fill, tc.dataType, r.Status, r.Body)
+			continue
+		}
+		var doc struct {
+			FillValue json.RawMessage `json:"fill_value"`
+		}
+		if err := json.Unmarshal(get(t, s, "/zarr/main/"+path+"/zarr.json", nil).Body, &doc); err != nil || string(doc.FillValue) != tc.inZarrJSON {
+			t.Errorf("fill_value %s: zarr.json has %s, want %s (%v)", tc.fill, doc.FillValue, tc.inZarrJSON, err)
+		}
+		if got := storedBytes(t, s, path); !slices.Equal(got, []string{tc.want}) {
+			t.Errorf("fill_value %s reads as %q, want %q", tc.fill, got, tc.want)
+		}
+	}
+	id, keys := repoState(t, s, st)
+	for i, fill := range []string{`"a"`, `"é"`, `"NaN"`, `"b2s=\n"`, `7`, `[1,2]`} {
+		r := create("refused/"+strconv.Itoa(i), "variable_length_bytes", fill)
+		if r.Status != 400 || !strings.Contains(string(r.Body), "fill_value: expected a base64 string") {
+			t.Errorf("fill_value %s: %d %s, want 400 and a message that asks for base64", fill, r.Status, r.Body)
+		}
+	}
+	if gotID, gotKeys := repoState(t, s, st); gotID != id || !slices.Equal(gotKeys, keys) {
+		t.Errorf("refused arrays left main at %s with the objects %q, want %s and %q", gotID, gotKeys, id, keys)
 	}
 }

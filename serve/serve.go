@@ -21,7 +21,7 @@
 //	PUT  /array/<path>?branch=main&message=...    write a region (JSON values)
 //
 // PUT takes the elements of a variable_length_bytes array in base64, as GET
-// returns them.
+// returns them, and POST its fill_value, as in zarr.json.
 //
 // <ref> is a branch, a tag or a snapshot id (tried in that order); in
 // /zarr/ paths, escape "/" inside ref names as %2F. The
