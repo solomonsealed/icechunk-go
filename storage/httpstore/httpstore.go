@@ -132,7 +132,11 @@ func New(baseURL string, opts *Options) *HTTP {
 
 // Get implements storage.Storage.
 func (h *HTTP) Get(ctx context.Context, key string, opts *storage.GetOptions) ([]byte, error) {
-	r := s3req.Request{Method: "GET", URL: h.base + "/" + s3req.EscapePath(key), Header: s3req.GetHeaders(opts)}
+	header, err := s3req.GetHeaders(opts)
+	if err != nil {
+		return nil, fmt.Errorf("httpstore: GET %s: %w", key, err)
+	}
+	r := s3req.Request{Method: "GET", URL: h.base + "/" + s3req.EscapePath(key), Header: header}
 	resp, err := do(ctx, h.opts, request(r), nil)
 	if err != nil {
 		return nil, err

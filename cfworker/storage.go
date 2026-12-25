@@ -234,7 +234,11 @@ func NewHTTP(baseURL string, header map[string]string) *HTTP {
 
 // Get implements storage.Storage.
 func (h *HTTP) Get(ctx context.Context, key string, opts *storage.GetOptions) ([]byte, error) {
-	r := s3req.Request{Method: "GET", URL: h.base + "/" + s3req.EscapePath(key), Header: s3req.GetHeaders(opts)}
+	header, err := s3req.GetHeaders(opts)
+	if err != nil {
+		return nil, fmt.Errorf("fetch %s: %w", key, err)
+	}
+	r := s3req.Request{Method: "GET", URL: h.base + "/" + s3req.EscapePath(key), Header: header}
 	resp, err := fetch(ctx, request(r), h.header, nil)
 	if err != nil {
 		return nil, fmt.Errorf("fetch %s: %w", key, err)

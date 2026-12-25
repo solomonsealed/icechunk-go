@@ -55,13 +55,31 @@ func TestTargets(t *testing.T) {
 }
 
 func TestGetHeaders(t *testing.T) {
-	h := GetHeaders(&storage.GetOptions{
+	h, err := GetHeaders(&storage.GetOptions{
 		Range:             &storage.ByteRange{Offset: 10, Length: 5},
 		IfMatch:           "abc",
 		IfUnmodifiedSince: time.Date(2024, 1, 2, 3, 4, 5, 0, time.UTC),
 	})
-	if h["range"] != "bytes=10-14" || h["if-match"] != `"abc"` || h["if-unmodified-since"] != "Tue, 02 Jan 2024 03:04:05 GMT" {
-		t.Errorf("headers = %v", h)
+	if err != nil || h["range"] != "bytes=10-14" || h["if-match"] != `"abc"` || h["if-unmodified-since"] != "Tue, 02 Jan 2024 03:04:05 GMT" {
+		t.Errorf("headers = %v, %v", h, err)
+	}
+	// The last range whose end fits in an int64.
+	if h, err := GetHeaders(storage.RangeOf(math.MaxInt64-10, 10)); err != nil || h["range"] != "bytes=9223372036854775797-9223372036854775806" {
+		t.Errorf("headers = %v, %v", h, err)
+	}
+	// The sum of the second to the fourth wrapped: "bytes=2--9223372036854775808"
+	// (#105).
+	for _, c := range []struct{ offset, length int64 }{
+		{math.MaxInt64 - 9, 10}, {math.MaxInt64 - 9, 11}, {2, math.MaxInt64}, {math.MaxInt64, math.MaxInt64},
+		{-5, 10}, {5, -1}, {math.MinInt64, 1}, {0, math.MinInt64},
+	} {
+		h, err := GetHeaders(storage.RangeOf(c.offset, c.length))
+		if err == nil || !strings.Contains(err.Error(), "invalid range") || h != nil {
+			t.Errorf("%d bytes at %d: %v, %v: want an error", c.length, c.offset, h, err)
+		}
+		if r, err := Get(&Config{Bucket: "b", Anonymous: true}, "chunks/x", storage.RangeOf(c.offset, c.length), time.Now()); err == nil {
+			t.Errorf("%d bytes at %d: Get asks for %v", c.length, c.offset, r.Header)
+		}
 	}
 }
 
