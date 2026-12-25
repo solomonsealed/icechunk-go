@@ -61,7 +61,20 @@ func TestChunkRefBeyondInt64(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i, c := range refs {
-		if err := s.SetVirtualRef(ctx, "/v", []uint32{uint32(i)}, VirtualRef{Location: "s3://bucket/object", Offset: c.offset, Length: c.length}); err != nil {
+		at, ref := []uint32{uint32(i)}, &ChunkRef{Kind: VirtualChunk, Location: "s3://bucket/object", Offset: c.offset, Length: c.length}
+		err := s.SetVirtualRef(ctx, "/v", at, VirtualRef{Location: ref.Location, Offset: c.offset, Length: c.length})
+		if i < len(fits) {
+			if err != nil {
+				t.Fatal(err)
+			}
+			continue
+		}
+		// SetVirtualRef refuses these and records nothing (#105). Upstream
+		// stores them, so a manifest can hold one all the same.
+		if got, rerr := s.ChunkRef(ctx, "/v", at); err == nil || !strings.Contains(err.Error(), "ends beyond") || got != nil || rerr != nil {
+			t.Errorf("SetVirtualRef of %d bytes at offset %d: %v, recorded %+v, %v", c.length, c.offset, err, got, rerr)
+		}
+		if err := s.setChunkRef("/v", at, ref, func(*Node) error { return nil }); err != nil {
 			t.Fatal(err)
 		}
 	}
