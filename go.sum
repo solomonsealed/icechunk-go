@@ -2,7 +2,7 @@ github.com/google/flatbuffers v25.12.19+incompatible h1:haMV2JRRJCe1998HeW/p0X9U
 github.com/google/flatbuffers v25.12.19+incompatible/go.mod h1:1AeVuKshWv4vARoZatz6mlQ0JxURH0Kv5+zNeJKJCa8=
 github.com/klauspost/compress v1.20.5 h1:rJj5VjH4xQxbnLphg6eqUcDxRFCw1jpMdDY9qXlrwSs=
 github.com/klauspost/compress v1.20.5/go.mod h1:LUdAzn7YLVvxLpc7y3V1m40wESHTgc1422pwwBSKYuI=
-github.com/solomonsealed/zarr-go v0.3.2-0.20261225073129-424ccd5214f3 h1:NXsl4INQyTEH4O3dbxegFLCPwmb3p6ljnfELj5hZp4I=
-github.com/solomonsealed/zarr-go v0.3.2-0.20261225073129-424ccd5214f3/go.mod h1:T9GvNB6tTzTfraO/kNZ7CUDOHrs1ECQjh/c1qTVTQlk=
+github.com/solomonsealed/zarr-go v0.4.0 h1:9G5R6e7VQM0Gs/tidqBKHgcyOQ/oyIPwkbKmwzqI25Y=
+github.com/solomonsealed/zarr-go v0.4.0/go.mod h1:T9GvNB6tTzTfraO/kNZ7CUDOHrs1ECQjh/c1qTVTQlk=
 github.com/ulikunitz/xz v0.5.18 h1:N5hrSL8tezzRkkJpxFtrPuyyHI18rRDtjN/lbDhuKT0=
 github.com/ulikunitz/xz v0.5.18/go.mod h1:H9Rt/W6/Qj27PGauhQc6nfCDy7vHpzsOThBSaYDoEhw=
