@@ -70,7 +70,8 @@ func TestChunkRefBeyondInt64(t *testing.T) {
 			continue
 		}
 		// SetVirtualRef refuses these and records nothing (#105). Upstream
-		// stores them, so a manifest can hold one all the same.
+		// stores all but the empty one, so a manifest can hold such a ref all
+		// the same.
 		if got, rerr := s.ChunkRef(ctx, "/v", at); err == nil || !strings.Contains(err.Error(), "ends beyond") || got != nil || rerr != nil {
 			t.Errorf("SetVirtualRef of %d bytes at offset %d: %v, recorded %+v, %v", c.length, c.offset, err, got, rerr)
 		}

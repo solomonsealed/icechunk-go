@@ -649,8 +649,9 @@ type VirtualRef struct {
 
 // SetVirtualRef stores a virtual chunk reference. One that ends beyond
 // math.MaxInt64 is refused: reading its chunk would fail with ErrFormat.
-// Upstream stores it. Its readers add Offset and Length as uint64, and where
-// that wraps they can return other bytes of the object for part of the chunk.
+// Upstream stores it unless it is empty. Its readers add Offset and Length as
+// uint64, and where that wraps they can return other bytes of the object for
+// part of the chunk.
 func (s *Session) SetVirtualRef(ctx context.Context, path string, coords []uint32, v VirtualRef) error {
 	if _, err := s.writable(); err != nil {
 		return err
