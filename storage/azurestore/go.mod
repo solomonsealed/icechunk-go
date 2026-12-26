@@ -6,7 +6,7 @@ require (
 	github.com/Azure/azure-sdk-for-go/sdk/azcore v1.23.3
 	github.com/Azure/azure-sdk-for-go/sdk/azidentity v1.15.0
 	github.com/Azure/azure-sdk-for-go/sdk/storage/azblob v1.8.4
-	github.com/solomonsealed/icechunk-go v0.2.1-0.20261217225001-a03262266cb0
+	github.com/solomonsealed/icechunk-go v0.4.0
 )
 
 require (
