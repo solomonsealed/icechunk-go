@@ -186,19 +186,30 @@ func TestRepoInfoTTLWithSlowRequests(t *testing.T) {
 // A snapshot that is not in the kept repo info file may be newer than the file.
 func TestRepoInfoTTLWithNewSnapshot(t *testing.T) {
 	ctx := context.Background()
-	st, r := openSlow(t, &Options{RepoInfoTTL: time.Hour})
-	other, err := Open(ctx, st, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	id, err := flagSession(t, other).Commit(ctx, "elsewhere", &CommitOptions{AllowEmpty: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, err := range r.Ancestry(ctx, AtSnapshot(id)) {
-		if err != nil {
-			t.Fatal(err)
-		}
+	for name, version := range map[string]func(SnapshotID) Version{
+		"AtSnapshot": AtSnapshot,
+		"AtRef":      func(id SnapshotID) Version { return AtRef(id.String()) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			st, r := openSlow(t, &Options{RepoInfoTTL: time.Hour})
+			other, err := Open(ctx, st, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			id, err := flagSession(t, other).Commit(ctx, "elsewhere", &CommitOptions{AllowEmpty: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			st.gets = 0
+			for _, err := range r.Ancestry(ctx, version(id)) {
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			if st.gets != 1 {
+				t.Errorf("%d requests for a snapshot that the kept file does not list, want 1", st.gets)
+			}
+		})
 	}
 }
 

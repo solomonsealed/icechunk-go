@@ -394,6 +394,11 @@ func (ri *RepoInfo) snapshot(id SnapshotID) (*SnapshotInfo, bool) {
 	return &ri.Snapshots[i], true
 }
 
+// resolve returns the snapshot v selects in the file.
+func (ri *RepoInfo) resolve(v Version) (SnapshotID, error) {
+	return v.resolveIn(ri.Branches, ri.Tags, func(id SnapshotID) bool { _, ok := ri.snapshot(id); return ok })
+}
+
 // BranchNames returns the branch names in sorted order.
 func (ri *RepoInfo) BranchNames() []string { return sortedKeys(ri.Branches) }
 

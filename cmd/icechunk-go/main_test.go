@@ -56,6 +56,23 @@ func TestInfoReadsRepoInfoOnce(t *testing.T) {
 	}
 }
 
+// A command finds a branch, tag or snapshot id in one read of a spec v2
+// repository's repo info file.
+func TestSessionReadsRepoInfoOnce(t *testing.T) {
+	ctx := context.Background()
+	st := &countingLocal{Local: storage.NewLocal("../../testdata/upstream/test-repo-v2"), reads: map[string]int{}}
+	repo, err := icechunk.Open(ctx, st, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ref := range []string{"my-branch", "it also works!", "H7T8YA6KR5TH32F3PS10"} {
+		clear(st.reads)
+		if id := session(ctx, repo, ref).SnapshotID().String(); id != "H7T8YA6KR5TH32F3PS10" || st.reads["repo"] != 1 {
+			t.Errorf("%s is snapshot %s after %d reads of the repo info file, want 1", ref, id, st.reads["repo"])
+		}
+	}
+}
+
 // read -json prints variable-length bytes in base64: JSON strings cannot
 // hold those that are not UTF-8.
 func TestReadJSONBytes(t *testing.T) {

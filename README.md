@@ -54,7 +54,7 @@ Read a region into Go values:
 
 ```go
 repo, err := icechunk.Open(ctx, storage.NewLocal("./weather"), nil)
-s, err := repo.ReadonlySession(ctx, icechunk.AtBranch("main")) // or AtTag, AtSnapshot
+s, err := repo.ReadonlySession(ctx, icechunk.AtBranch("main")) // or AtTag, AtSnapshot, AtRef
 temp, err := icezarr.OpenArray(ctx, s, "temperature", nil)
 region, err := temp.Read(ctx, []uint64{0, 0, 0}, []uint64{1, 90, 180}) // start, count
 values, err := zarr.Convert[float32](region)                           // row-major
@@ -192,10 +192,11 @@ and either can append to a repository the other wrote.
   zarr-python, zarrita.js and similar clients can read a repository through a
   Worker, and optional token-protected endpoints that create and write arrays
   (a write without the token is answered before its body is read).
-  The summary reads a spec v2 repository's repo info file once, and `HEAD`
-  on a Zarr key answers from the snapshot and manifests without fetching
-  the chunk (a virtual chunk's source is checked with a one-byte read, so
-  `HEAD` fails as `GET` would once it has changed).
+  A `GET` reads a spec v2 repository's repo info file once, whether its ref
+  is a branch, a tag or a snapshot id, and `HEAD` on a Zarr key answers from
+  the snapshot and manifests without fetching the chunk (a virtual chunk's
+  source is checked with a one-byte read, so `HEAD` fails as `GET` would once
+  it has changed).
 
 ### Writing (spec v2)
 
@@ -327,7 +328,7 @@ repo, err := icechunk.Open(ctx, st, &icechunk.Options{
 	// Optional labels for the bucket owner's access logs (User-Agent).
 	Attribution: icechunk.Attribution{Client: "weatherlib/0.9", Workload: "nightly-ingest"},
 })
-session, err := repo.ReadonlySession(ctx, icechunk.AtBranch("main")) // or AtTag, AtSnapshot
+session, err := repo.ReadonlySession(ctx, icechunk.AtBranch("main")) // or AtTag, AtSnapshot, AtRef
 
 arr, err := icezarr.OpenArray(ctx, session, "temperature", nil)
 nd, err := arr.Read(ctx, []uint64{0, 0, 0}, []uint64{1, 90, 180}) // start, count
