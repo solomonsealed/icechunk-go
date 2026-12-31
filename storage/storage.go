@@ -55,8 +55,9 @@ func RangeOf(offset, length int64) *GetOptions {
 // are slash-separated paths relative to that root, e.g.
 // "snapshots/1CECHNKREP0F1RSTCMT0". Reading a repository needs only
 // Storage. Storages that can be written also implement Writer, and may
-// implement Lister, Copier and ModTimer. Implementations must be safe for
-// concurrent use.
+// implement Lister, Copier and ModTimer. Those whose store can tell whether an
+// object has changed may read with ReadIfChanged. Implementations must be safe
+// for concurrent use.
 type Storage interface {
 	Get(ctx context.Context, key string, opts *GetOptions) ([]byte, error)
 }

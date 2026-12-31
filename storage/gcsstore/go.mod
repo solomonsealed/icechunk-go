@@ -4,7 +4,8 @@ go 1.26.0
 
 require (
 	cloud.google.com/go/storage v1.71.1
-	github.com/solomonsealed/icechunk-go v0.4.0
+	github.com/googleapis/gax-go/v2 v2.27.0
+	github.com/solomonsealed/icechunk-go v0.4.1-0.20261231170850-ff8095589abf
 	golang.org/x/oauth2 v0.38.0
 	google.golang.org/api v0.317.0
 )
@@ -31,7 +32,6 @@ require (
 	github.com/google/s2a-go v0.1.11 // indirect
 	github.com/google/uuid v1.6.0 // indirect
 	github.com/googleapis/enterprise-certificate-proxy v0.3.25 // indirect
-	github.com/googleapis/gax-go/v2 v2.27.0 // indirect
 	github.com/klauspost/compress v1.20.5 // indirect
 	github.com/planetscale/vtprotobuf v0.6.1-0.20240319094008-0393e58bdf10 // indirect
 	github.com/spiffe/go-spiffe/v2 v2.8.1 // indirect

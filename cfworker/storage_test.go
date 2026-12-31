@@ -63,6 +63,9 @@ func newFakeR2(t *testing.T) *fakeR2 {
 				if tag := c.Get("etagMatches"); !tag.IsUndefined() && tag.String() != obj.metadata.Get("etag").String() {
 					return resolve(obj.metadata)
 				}
+				if tag := c.Get("etagDoesNotMatch"); !tag.IsUndefined() && tag.String() == obj.metadata.Get("etag").String() {
+					return resolve(obj.metadata)
+				}
 				if before := c.Get("uploadedBefore"); !before.IsUndefined() &&
 					obj.metadata.Get("uploaded").Call("getTime").Float() >= before.Call("getTime").Float() {
 					return resolve(obj.metadata)

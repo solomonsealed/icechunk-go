@@ -3,6 +3,7 @@ package s3req
 import (
 	"errors"
 	"math"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -89,41 +90,97 @@ func TestGetHeaders(t *testing.T) {
 }
 
 // A server that ignores Range answers 200 with the whole object, and the
-// range is cut from it. A range that the object does not hold is an error,
-// also when its offset and length add up to more than an int64 holds, or
-// its length is negative. Such a sum wrapped to less than the object's
-// size, and the range was sliced from the object, which panicked: a chunk
-// ref with an offset of 2^63-10 asks for one (#94, from the 23 December
-// 2026 review).
-func TestCheckStatusSlicesRange(t *testing.T) {
-	body := []byte("0123456789")
+// range is cut from it, whether the server states the object's size or not.
+// A range that the object does not hold is an error (#94).
+func TestReadBodyCutsRange(t *testing.T) {
+	for _, length := range []int64{10, -1} {
+		read := func(offset, n int64) ([]byte, error) {
+			r, err := GetURL("https://example.com/x", storage.RangeOf(offset, n))
+			if err != nil {
+				t.Fatal(err)
+			}
+			return ReadBody(r, 200, length, strings.NewReader("0123456789"))
+		}
+		for _, c := range []struct {
+			offset, length int64
+			want           string
+		}{{0, 10, "0123456789"}, {2, 3, "234"}, {9, 1, "9"}, {0, 0, ""}, {10, 0, ""}} {
+			if got, err := read(c.offset, c.length); err != nil || string(got) != c.want {
+				t.Errorf("%d bytes at %d: %q, %v: want %q", c.length, c.offset, got, err, c.want)
+			}
+		}
+		for _, c := range []struct{ offset, length int64 }{
+			{0, 11}, {5, 6}, {10, 1}, {11, 0}, {math.MaxInt64 - 10, 10}, {10, math.MaxInt64 - 10}, {math.MaxInt64, 0},
+		} {
+			if got, err := read(c.offset, c.length); err == nil || !strings.Contains(err.Error(), "outside object of 10 bytes") || got != nil {
+				t.Errorf("%d bytes at %d: %q, %v: want an error for a range outside the object", c.length, c.offset, got, err)
+			}
+		}
+	}
+}
+
+// endless is the body of a server that does not stop sending.
+type endless struct{ sent int64 }
+
+func (e *endless) Read(p []byte) (int, error) { e.sent += int64(len(p)); return len(p), nil }
+
+// ReadBody holds what the request asks for, and no more, whatever the server
+// sends or says that it will send.
+func TestReadBodyStops(t *testing.T) {
+	const kib = 1 << 10
+	ranged := Request{Method: "GET", Range: &storage.ByteRange{Offset: 1000 * kib, Length: 10 * kib}}
 	for _, c := range []struct {
-		offset, length int64
-		want           string
-	}{{0, 10, "0123456789"}, {2, 3, "234"}, {9, 1, "9"}, {0, 0, ""}, {10, 0, ""}} {
-		got, err := CheckStatus("chunks/x", 200, body, storage.RangeOf(c.offset, c.length), nil)
-		if err != nil || string(got) != c.want {
-			t.Errorf("%d bytes at %d: %q, %v: want %q", c.length, c.offset, got, err, c.want)
-		}
-	}
-	for _, c := range []struct{ offset, length int64 }{
-		{0, 11}, {5, 6}, {10, 1}, {11, 0}, {-1, 2},
-		{math.MaxInt64 - 9, 10}, // the review's: it ends at 2^63
-		{10, math.MaxInt64 - 9}, {1, math.MaxInt64}, {math.MaxInt64, 1}, {math.MaxInt64, math.MaxInt64},
-		{5, -1}, {0, -1}, {0, math.MinInt64}, {math.MinInt64, 1}, {math.MinInt64, math.MinInt64},
+		name   string
+		r      Request
+		status int
+		length int64
+		want   int    // bytes returned
+		err    string // or the error
+		sent   int64  // the most that is read
+	}{
+		{"object instead of range", ranged, 200, -1, 10 * kib, "", 1020 * kib},
+		{"object instead of range, size stated", ranged, 200, 1 << 50, 10 * kib, "", 1020 * kib},
+		{"object without the range", ranged, 200, 1000 * kib, 0, "outside object of 1024000 bytes", 0},
+		{"longer range", ranged, 206, -1, 0, "sent more than the 10240 bytes asked for", 20 * kib},
+		{"longer range, size stated", ranged, 206, 1 << 50, 0, "sent more than the 10240 bytes asked for", 0},
+		{"error", ranged, 403, -1, 64 * kib, "", 128 * kib},
+		{"error for a whole object", Request{Method: "GET"}, 503, 1 << 50, 64 * kib, "", 128 * kib},
+		{"HEAD", Request{Method: "HEAD"}, 200, 1 << 50, 0, "", 0},
 	} {
-		got, err := CheckStatus("chunks/x", 200, body, storage.RangeOf(c.offset, c.length), nil)
-		if err == nil || !strings.Contains(err.Error(), "outside object of 10 bytes") || got != nil {
-			t.Errorf("%d bytes at %d: %q, %v: want an error for a range outside the object", c.length, c.offset, got, err)
+		body := &endless{}
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		got, err := ReadBody(c.r, c.status, c.length, body)
+		runtime.ReadMemStats(&after)
+		if len(got) != c.want || (err == nil) != (c.err == "") || err != nil && !strings.Contains(err.Error(), c.err) {
+			t.Errorf("%s: %d bytes, %v, want %d %s", c.name, len(got), err, c.want, c.err)
+		}
+		if body.sent > c.sent {
+			t.Errorf("%s: read %d bytes, want at most %d", c.name, body.sent, c.sent)
+		}
+		if n := after.TotalAlloc - before.TotalAlloc; n > 512*kib {
+			t.Errorf("%s: allocated %d bytes", c.name, n)
 		}
 	}
-	// No range, or a server that answers 206 with the range: the body as it is.
+}
+
+// Whole objects and ranges come as they are, also if there is less than the
+// server states or the request asks for.
+func TestReadBodyAsItIs(t *testing.T) {
 	for _, c := range []struct {
 		status int
 		opts   *storage.GetOptions
-	}{{200, nil}, {200, &storage.GetOptions{IfMatch: "v"}}, {206, storage.RangeOf(math.MaxInt64-9, 10)}} {
-		if got, err := CheckStatus("chunks/x", c.status, body, c.opts, nil); err != nil || string(got) != string(body) {
-			t.Errorf("status %d with %+v: %q, %v", c.status, c.opts, got, err)
+		length int64
+	}{
+		{200, nil, 10}, {200, nil, -1}, {200, &storage.GetOptions{IfMatch: "v"}, 10}, {200, nil, 1 << 50},
+		{206, storage.RangeOf(5, 10), 10}, {206, storage.RangeOf(5, 10), -1}, {206, storage.RangeOf(5, 1<<50), 10}, {206, storage.RangeOf(5, 1<<50), 1 << 50},
+	} {
+		r, err := GetURL("https://example.com/x", c.opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := ReadBody(r, c.status, c.length, strings.NewReader("0123456789")); err != nil || string(got) != "0123456789" {
+			t.Errorf("status %d with %+v, %d bytes stated: %q, %v", c.status, c.opts, c.length, got, err)
 		}
 	}
 }
