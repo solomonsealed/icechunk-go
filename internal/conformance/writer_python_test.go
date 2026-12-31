@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"testing"
 
 	icechunk "github.com/solomonsealed/icechunk-go"
@@ -111,9 +112,45 @@ func testData(t *testing.T, dt string, shape []uint64, seed int64) *zarr.NDArray
 	return nd
 }
 
+// writeStrings writes a repository to dir that holds each of texts wherever a
+// caller's string is stored.
+func writeStrings(t *testing.T, dir string, texts []string) {
+	t.Helper()
+	ctx := context.Background()
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(os.RemoveAll(dir))
+	repo, err := icechunk.Create(ctx, storage.NewLocal(dir), nil)
+	must(err)
+	var rules []icechunk.SplitRule
+	for i, text := range texts {
+		s, err := repo.WritableSession(ctx, "main")
+		must(err)
+		group := fmt.Sprintf("/%d%s", i, text)
+		must(s.CreateGroup(ctx, group, map[string]any{"k": text, text: 1}))
+		_, err = icezarr.CreateArray(ctx, s, group+"/array", zarr.ArraySpec{Shape: []uint64{1}, DataType: "int8",
+			Codecs: []zarr.CodecSpec{zarr.BytesLE()}, DimensionNames: []string{text}, Attributes: map[string]any{text: text}}, nil)
+		must(err)
+		must(s.SetVirtualRef(ctx, group+"/array", []uint32{0}, icechunk.VirtualRef{Location: "s3://bucket/" + text, Length: 1, ETag: text}))
+		// Keys inside a value end at a zero byte, and Go refuses one.
+		nested := map[string]any{strings.ReplaceAll(text, "\x00", ""): text}
+		id, err := s.Commit(ctx, text, &icechunk.CommitOptions{Metadata: map[string]any{"k": text, text: nested}})
+		must(err)
+		must(repo.CreateBranch(ctx, text, id))
+		must(repo.CreateTag(ctx, text, id))
+		rules = append(rules, icechunk.SplitRule{Arrays: icechunk.Or(icechunk.PathMatches(text), icechunk.NameMatches(text)),
+			Dims: []icechunk.DimSplit{{Dim: icechunk.DimensionName(text), NumChunks: 2}}})
+	}
+	must(repo.SetManifestSplitting(ctx, rules))
+}
+
 // TestWriteForPython writes a repository for testdata/check_go_writer.py to
 // verify with icechunk-python. It runs only when ICECHUNK_GO_WRITE_DIR is
-// set, and writes <dir>/repo plus <dir>/expected.json.
+// set, and writes <dir>/repo and <dir>/strings plus <dir>/expected.json.
 func TestWriteForPython(t *testing.T) {
 	dir := os.Getenv("ICECHUNK_GO_WRITE_DIR")
 	if dir == "" {
@@ -221,7 +258,11 @@ func TestWriteForPython(t *testing.T) {
 	must(repo.CreateTag(ctx, "gone", c1))
 	must(repo.DeleteTag(ctx, "gone"))
 
+	texts := []string{"", "é", "e\u0301", "😀", "x/y", "x\ny", "a\x00b", "\ufffd\uffff\x7f\u0085\u2028"}
+	writeStrings(t, filepath.Join(dir, "strings"), texts)
+
 	exp := map[string]any{
+		"strings":     texts,
 		"history":     []string{"go commit 4: codecs", "go commit 3", "go commit 2", "go commit 1", "Repository initialized"},
 		"arrays":      arrays,
 		"commit_meta": json.RawMessage(metaJSON),

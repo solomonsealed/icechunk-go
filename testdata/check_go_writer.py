@@ -14,6 +14,36 @@ import icechunk as ic
 import zarr
 
 
+def check_strings(repo, texts, check) -> None:
+    """Find each of texts wherever the Go writer stored it."""
+    check(sorted(repo.list_branches()) == sorted([*texts, "main"]), f"branches {sorted(repo.list_branches())}")
+    check(sorted(repo.list_tags()) == sorted(texts), f"tags {sorted(repo.list_tags())}")
+    list(repo.ops_log())
+    session = repo.readonly_session(branch="main")
+    locations = session.all_virtual_chunk_locations()
+    rules = repo.config.manifest.splitting.split_sizes
+    commits = list(repo.ancestry(branch="main"))[-2::-1]  # oldest first, without the initial snapshot
+    check(len(commits) == len(rules) == len(texts), f"{len(commits)} commits, {len(rules)} split rules")
+    for i, (text, commit, (arrays, dims)) in enumerate(zip(texts, commits, rules)):
+        def same(what, got, want, text=text):
+            check(got == want, f"{text!r}: {what} is {got!r}, not {want!r}")
+
+        same("message", commit.message, text)
+        same("metadata", commit.metadata, {"k": text, text: {text.replace("\0", ""): text}})
+        same("branch", repo.lookup_branch(text), commit.id)
+        same("tag", repo.lookup_tag(text), commit.id)
+        group = zarr.open_group(session.store, path=f"{i}{text}", mode="r")
+        same("group attributes", dict(group.attrs), {"k": text, text: 1})
+        same("array attributes", dict(group["array"].attrs), {text: text})
+        # Go's zarr.ArraySpec takes "" for a dimension without a name.
+        same("dimension names", list(group["array"].metadata.dimension_names or [None]), [text or None])
+        check(f"s3://bucket/{text}" in locations, f"{text!r}: virtual chunk locations are {locations}")
+        cond = ic.ManifestSplitCondition
+        same("array condition", arrays, cond.or_conditions([cond.path_matches(text), cond.name_matches(text)]))
+        # These have no == of their own.
+        same("dimension conditions", [repr(c) for c, _ in dims], [repr(ic.ManifestSplitDimCondition.DimensionName(text))])
+
+
 def main() -> None:
     d = sys.argv[1]
     exp = json.load(open(f"{d}/expected.json"))
@@ -75,6 +105,8 @@ def main() -> None:
     check(sorted(diff.updated_chunks["/group/small"]) == [[0], [2]], f"diff chunks {diff.updated_chunks}")
     diff = repo.diff(from_snapshot_id=exp["snapshots"]["c2"], to_snapshot_id=exp["snapshots"]["c3"])
     check(diff.deleted_groups == {"/doomed"}, f"diff deleted {diff.deleted_groups}")
+
+    check_strings(ic.Repository.open(ic.local_filesystem_storage(f"{d}/strings")), exp["strings"], check)
 
     ops = [type(u).__name__ for u in repo.ops_log()] if hasattr(repo, "ops_log") else []
     print("ops log:", ops)

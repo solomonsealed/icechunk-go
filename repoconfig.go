@@ -105,6 +105,9 @@ func (c ArrayCondition) document() (any, error) {
 	case "any_array":
 		return "any_array", nil
 	case "path_matches", "name_matches":
+		if err := checkUTF8("pattern", c.regex); err != nil {
+			return nil, fmt.Errorf("%w: %w", ErrInvalidConfig, err)
+		}
 		return map[string]any{c.op: map[string]any{"regex": c.regex}}, nil
 	case "and", "or":
 		of := make([]any, len(c.of))
@@ -131,6 +134,9 @@ func (c DimCondition) document() (any, error) {
 		// Upstream's axis is a usize, which it stores as an unsigned integer.
 		return map[string]any{"Axis": uint64(c.axis)}, nil
 	case "DimensionName":
+		if err := checkUTF8("pattern", c.regex); err != nil {
+			return nil, fmt.Errorf("%w: %w", ErrInvalidConfig, err)
+		}
 		return map[string]any{"DimensionName": c.regex}, nil
 	}
 	return nil, fmt.Errorf("%w: a DimCondition must be made by AnyDim, Axis or DimensionName", ErrInvalidConfig)

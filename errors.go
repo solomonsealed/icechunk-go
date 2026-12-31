@@ -1,8 +1,13 @@
 package icechunk
 
 import (
+	"cmp"
+	"encoding"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
+	"unicode/utf8"
 
 	"github.com/solomonsealed/icechunk-go/internal/format"
 	"github.com/solomonsealed/icechunk-go/storage"
@@ -29,6 +34,14 @@ var (
 	// separator "/" (such as Zarr v2 metadata, or the chunk keys of other
 	// encodings), as upstream's store refuses them.
 	ErrInvalidKey = errors.New("icechunk: invalid key")
+	// ErrNotUTF8 means that a string to store is not valid UTF-8: a commit
+	// message, a key or value of its metadata, the name of a branch or tag,
+	// the path or zarr.json of a node, an attribute given to CreateGroup, the
+	// location or ETag of a virtual chunk, or a pattern of a split rule.
+	// Nothing is stored then. Upstream opens no metadata file with such a
+	// message, name or path, so a single commit message would shut it out of
+	// the whole repository. Repositories that hold one can still be read.
+	ErrNotUTF8 = errors.New("icechunk: not valid UTF-8")
 	// ErrNoVirtualContainer means a virtual chunk's location matches none of
 	// the configured virtual chunk containers.
 	ErrNoVirtualContainer = errors.New("icechunk: no virtual chunk container configured for location")
@@ -75,3 +88,69 @@ func byteRange(off, length, size int64) (int64, int64, error) {
 }
 
 func isNotFound(err error) bool { return errors.Is(err, storage.ErrNotFound) }
+
+// checkUTF8 refuses to store s, which is what says, if it is not UTF-8.
+func checkUTF8(what, s string) error {
+	if utf8.ValidString(s) {
+		return nil
+	}
+	return fmt.Errorf("%w: %s %q", ErrNotUTF8, what, s)
+}
+
+var (
+	rawJSONType       = reflect.TypeFor[json.RawMessage]()
+	jsonMarshalerType = reflect.TypeFor[json.Marshaler]()
+	textMarshalerType = reflect.TypeFor[encoding.TextMarshaler]()
+)
+
+// checkValueUTF8 is checkUTF8 for the strings and keys in a value that
+// json.Marshal has encoded (and so has no cycles). Marshal writes U+FFFD for
+// bytes that are not UTF-8 and reports nothing. What the methods of a
+// json.Marshaler or an encoding.TextMarshaler return is not checked.
+func checkValueUTF8(what string, v reflect.Value) error {
+	switch v.Kind() {
+	case reflect.Invalid: // the value of a nil interface or pointer
+		return nil
+	case reflect.Interface:
+		return checkValueUTF8(what, v.Elem())
+	}
+	if v.Type() == rawJSONType {
+		return checkUTF8(what, string(v.Bytes()))
+	}
+	if p := reflect.PointerTo(v.Type()); p.Implements(jsonMarshalerType) || p.Implements(textMarshalerType) {
+		return nil
+	}
+	switch v.Kind() {
+	case reflect.String:
+		return checkUTF8(what, v.String())
+	case reflect.Pointer:
+		return checkValueUTF8(what, v.Elem())
+	case reflect.Slice, reflect.Array:
+		if v.Type().Elem().Kind() <= reflect.Complex128 {
+			return nil // numbers, and the bytes that become base64
+		}
+		for i := range v.Len() {
+			if err := checkValueUTF8(what, v.Index(i)); err != nil {
+				return err
+			}
+		}
+	case reflect.Map:
+		for it := v.MapRange(); it.Next(); {
+			if err := cmp.Or(checkValueUTF8(what, it.Key()), checkValueUTF8(what, it.Value())); err != nil {
+				return err
+			}
+		}
+	case reflect.Struct:
+		for i := range v.NumField() {
+			f := v.Type().Field(i)
+			encoded := f.IsExported() || f.Anonymous && f.Type.Kind() == reflect.Struct
+			if !encoded || f.Tag.Get("json") == "-" {
+				continue
+			}
+			if err := checkValueUTF8(what, v.Field(i)); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
