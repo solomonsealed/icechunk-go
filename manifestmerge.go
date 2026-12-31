@@ -63,6 +63,17 @@ func (nm *newManifest) len() int {
 	return n
 }
 
+// file makes the manifest of array n, or nil if it has no chunk.
+func (nm *newManifest) file(n *Node) (*manifestFile, error) {
+	if nm.len() == 0 {
+		return nil, nil
+	}
+	m := &manifestFile{id: randomID12(), path: n.Path, refs: nm.len()}
+	var err error
+	m.data, m.extents, err = nm.encode(m.id, n.ID)
+	return m, err
+}
+
 // encode writes the manifest, with its chunks in the order of their
 // coordinates, and returns the box around them. There has to be at least one,
 // and none twice. Locations are stored uncompressed. It uses nm up.
@@ -74,7 +85,7 @@ func (nm *newManifest) encode(id ManifestID, node NodeID) (file []byte, extents 
 		size += 48 + 4*len(e.coords) + len(e.ref.Inline) + len(e.ref.Location) + len(e.ref.ETag)
 	}
 	for _, r := range nm.runs {
-		size += int(int64(len(r.m.buf)) * int64(len(r.refs)) / int64(r.m.refs))
+		size += int(int64(len(r.m.buf)) * int64(len(r.refs)) / max(int64(r.m.refs), 1))
 	}
 	b := flatbuffers.NewBuilder(size)
 	refs := make([]flatbuffers.UOffsetT, 0, nm.len())
