@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -809,18 +810,17 @@ func (s *Session) buildCommit(ctx context.Context, base *Snapshot, message strin
 		}
 		return nil
 	}
-	// write stores entries, the chunks of array n, in a new manifest whose
-	// extents are their bounding box, as upstream writes them.
-	write := func(n *Node, entries []chunkEntry) (ManifestRef, error) {
-		sort.Slice(entries, func(i, j int) bool { return compareCoords(entries[i].coords, entries[j].coords) < 0 })
-		mid := randomID12()
-		data, err := encodeManifest(mid, n.ID, entries)
+	// write stores nm, a new manifest of array n, whose extents are the box
+	// around its chunks, as upstream writes them.
+	write := func(n *Node, nm *newManifest) (ManifestRef, error) {
+		mid, refs := randomID12(), nm.len()
+		data, extents, err := nm.encode(mid, n.ID)
 		if err != nil {
 			return ManifestRef{}, err
 		}
 		plan.manifests = append(plan.manifests, manifestFile{id: mid, path: n.Path, data: data})
-		files = append(files, ManifestFileInfo{ID: mid, SizeBytes: uint64(len(data)), NumChunkRefs: uint32(len(entries))})
-		return ManifestRef{ID: mid, Extents: boundingBox(entries)}, nil
+		files = append(files, ManifestFileInfo{ID: mid, SizeBytes: uint64(len(data)), NumChunkRefs: uint32(refs)})
+		return ManifestRef{ID: mid, Extents: extents}, nil
 	}
 	// The arrays that change, by their index in nodes, and the manifests that
 	// their chunks move out of. Those are read ahead, in the order in which
@@ -955,13 +955,13 @@ func (ms manifestSplits) index(d int, c uint32) uint32 {
 	return c / ms.size[d]
 }
 
-// key names the split holding chunk coords.
-func (ms manifestSplits) key(coords []uint32) string {
-	idx := make([]uint32, len(coords))
+// appendKey appends the key of the split holding chunk coords to b: the
+// coordsKey of its indices.
+func (ms manifestSplits) appendKey(b []byte, coords []uint32) []byte {
 	for d, c := range coords {
-		idx[d] = ms.index(d, c)
+		b = binary.BigEndian.AppendUint32(b, ms.index(d, c))
 	}
-	return coordsKey(idx)
+	return b
 }
 
 // within returns the key of the split holding all of extents, if one does.
@@ -989,7 +989,7 @@ type arraySplits struct {
 	rewrite bool
 	edits   map[string]chunkEntry
 	dirty   map[string]bool         // the splits with an edit
-	written map[string][]chunkEntry // the chunks that the edits write in each
+	merged  map[string]*newManifest // the splits written anew that have chunks
 }
 
 // splitArray returns the splits of array n, in its new shape, by the rules of
@@ -1001,18 +1001,33 @@ func (s *Session) splitArray(n *Node, edits map[string]chunkEntry, rewrite bool)
 	}
 	as := &arraySplits{
 		manifestSplits: manifestSplits{size: size, shape: n.Array.Shape}, rewrite: rewrite,
-		edits: edits, dirty: map[string]bool{}, written: map[string][]chunkEntry{},
+		edits: edits, dirty: map[string]bool{}, merged: map[string]*newManifest{},
 	}
+	var key []byte
 	for _, e := range edits {
 		if n.Array.validChunkCoord(e.coords) {
-			k := as.key(e.coords)
-			as.dirty[k] = true
+			key = as.appendKey(key[:0], e.coords)
+			if !as.dirty[string(key)] { // or each edit allocates a string
+				as.dirty[string(key)] = true
+			}
 			if e.ref != nil {
-				as.written[k] = append(as.written[k], e)
+				nm := as.mergedInto(key)
+				nm.edits = append(nm.edits, e)
 			}
 		}
 	}
 	return as, nil
+}
+
+// mergedInto returns the manifest that the chunks of split k go to, if it is
+// written anew.
+func (as *arraySplits) mergedInto(k []byte) *newManifest {
+	nm := as.merged[string(k)]
+	if nm == nil {
+		nm = &newManifest{}
+		as.merged[string(k)] = nm
+	}
+	return nm
 }
 
 // isDirty reports whether the chunks of split k go to one new manifest.
@@ -1034,15 +1049,14 @@ func (as *arraySplits) keeps(mr ManifestRef) bool {
 // it holds. next returns the manifests that are not kept, one after the
 // other, and write stores the chunks of a new manifest.
 func (as *arraySplits) splitManifests(n *Node, next func() (*Manifest, error),
-	keep func(ManifestRef) error, write func(*Node, []chunkEntry) (ManifestRef, error)) ([]ManifestRef, error) {
+	keep func(ManifestRef) error, write func(*Node, *newManifest) (ManifestRef, error)) ([]ManifestRef, error) {
 	a := n.Array
-	merged := as.written // the chunks of the splits written anew
 	// The part of manifest i in a clean split k.
 	type part struct {
 		split    string
 		manifest int
 	}
-	parts := map[part][]chunkEntry{}
+	parts := map[part]*newManifest{}
 	var refs []ManifestRef
 	for i, mr := range a.Manifests {
 		if as.keeps(mr) {
@@ -1056,25 +1070,21 @@ func (as *arraySplits) splitManifests(n *Node, next func() (*Manifest, error),
 		if err != nil {
 			return nil, err
 		}
-		err = m.forEach(n.ID, func(coords []uint32, ref *ChunkRef) error {
-			if !mr.contains(coords) || !a.validChunkCoord(coords) {
-				return nil
-			}
-			k := as.key(coords)
-			if !as.isDirty(k) {
-				p := part{k, i}
-				parts[p] = append(parts[p], chunkEntry{coords: coords, ref: ref})
-			} else if _, edited := as.edits[coordsKey(coords)]; !edited {
-				merged[k] = append(merged[k], chunkEntry{coords: coords, ref: ref})
-			}
-			return nil
-		})
+		runs, err := as.splitRefs(m, n, mr)
 		if err != nil {
 			return nil, err
 		}
+		for k, run := range runs {
+			if as.isDirty(k) {
+				nm := as.mergedInto([]byte(k))
+				nm.runs = append(nm.runs, run)
+			} else {
+				parts[part{k, i}] = &newManifest{runs: []*refRun{run}}
+			}
+		}
 	}
-	for _, k := range slices.Sorted(maps.Keys(merged)) {
-		mr, err := write(n, merged[k])
+	for _, k := range slices.Sorted(maps.Keys(as.merged)) {
+		mr, err := write(n, as.merged[k])
 		if err != nil {
 			return nil, err
 		}
@@ -1090,6 +1100,51 @@ func (as *arraySplits) splitManifests(n *Node, next func() (*Manifest, error),
 		refs = append(refs, mr)
 	}
 	return refs, nil
+}
+
+// splitRefs returns the refs of array n in manifest m, which mr points at, by
+// the split that they are in. Those of chunks that the session changed, or that
+// are outside the array's shape, are left out.
+func (as *arraySplits) splitRefs(m *Manifest, n *Node, mr ManifestRef) (runs map[string]*refRun, err error) {
+	defer recoverFormat(&err)
+	runs = map[string]*refRun{}
+	am, ok := m.arrayManifest(n.ID)
+	if !ok {
+		return runs, nil
+	}
+	var cr fbs.ChunkRef
+	var coords, last []uint32
+	var key, split []byte
+	var run *refRun // of the last ref that was not left out, whose split is split
+	sorted := true
+	for i := range vecLen(am.RefsLength(), m.buf) {
+		am.Refs(&cr, i)
+		coords, last = appendIndex(last[:0], &cr), coords
+		sorted = sorted && (i == 0 || compareCoords(last, coords) < 0)
+		if !mr.contains(coords) || !n.Array.validChunkCoord(coords) {
+			continue
+		}
+		if len(as.edits) > 0 {
+			key = appendCoordsKey(key[:0], coords)
+			if _, edited := as.edits[string(key)]; edited {
+				continue
+			}
+		}
+		if key = as.appendKey(key[:0], coords); run == nil || !bytes.Equal(key, split) {
+			split = append(split[:0], key...)
+			if run = runs[string(split)]; run == nil {
+				run = &refRun{m: m, am: am}
+				runs[string(split)] = run
+			}
+		}
+		run.refs = append(run.refs, int32(i))
+	}
+	if !sorted { // no writer does that, and lookups may miss such a ref
+		for _, run := range runs {
+			run.sort()
+		}
+	}
+	return runs, nil
 }
 
 // compareExtents orders manifest refs by their extents.
@@ -1234,22 +1289,6 @@ func ancestors(path string) []string {
 		}
 	}
 	return out
-}
-
-// boundingBox returns the manifest extents covering entries.
-func boundingBox(entries []chunkEntry) []ChunkRange {
-	nd := len(entries[0].coords)
-	ext := make([]ChunkRange, nd)
-	for d := range ext {
-		ext[d] = ChunkRange{From: ^uint32(0)}
-	}
-	for _, e := range entries {
-		for d, c := range e.coords {
-			ext[d].From = min(ext[d].From, c)
-			ext[d].To = max(ext[d].To, c+1)
-		}
-	}
-	return ext
 }
 
 // checkRebase verifies that the commits between base and the new tip did

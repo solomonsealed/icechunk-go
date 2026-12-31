@@ -71,11 +71,15 @@ func (cs *changeSet) isEmpty() bool {
 }
 
 func coordsKey(coords []uint32) string {
-	b := make([]byte, 4*len(coords))
-	for i, c := range coords {
-		binary.BigEndian.PutUint32(b[4*i:], c)
+	return string(appendCoordsKey(make([]byte, 0, 4*len(coords)), coords))
+}
+
+// appendCoordsKey appends coordsKey(coords) to b.
+func appendCoordsKey(b []byte, coords []uint32) []byte {
+	for _, c := range coords {
+		b = binary.BigEndian.AppendUint32(b, c)
 	}
-	return string(b)
+	return b
 }
 
 func randomNodeID() NodeID {

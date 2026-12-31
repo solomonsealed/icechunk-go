@@ -152,7 +152,7 @@ func bigManifest(t *testing.T, n int) []byte {
 		}
 		entries[i] = chunkEntry{coords: []uint32{uint32(i)}, ref: ref}
 	}
-	raw, err := encodeManifest(ManifestID{1}, NodeID{1}, entries)
+	raw, _, err := (&newManifest{edits: entries}).encode(ManifestID{1}, NodeID{1})
 	if err != nil {
 		t.Fatal(err)
 	}
