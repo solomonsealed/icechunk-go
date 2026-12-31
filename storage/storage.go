@@ -119,6 +119,9 @@ func (l *Local) Get(ctx context.Context, key string, opts *GetOptions) ([]byte, 
 		return nil, fmt.Errorf("%w: %s: local files have no ETag to match %q", ErrPreconditionFailed, key, opts.IfMatch)
 	}
 	if opts == nil || opts.Range == nil {
+		if err := checkSize(ctx, key, st.Size()); err != nil {
+			return nil, err
+		}
 		buf := make([]byte, st.Size())
 		_, err := io.ReadFull(f, buf)
 		return buf, err
@@ -205,6 +208,9 @@ func (m *Memory) Get(ctx context.Context, key string, opts *GetOptions) ([]byte,
 		return nil, fmt.Errorf("%w: %s", ErrPreconditionFailed, key)
 	}
 	if opts == nil || opts.Range == nil {
+		if err := checkSize(ctx, key, int64(len(data))); err != nil {
+			return nil, err
+		}
 		return append([]byte(nil), data...), nil
 	}
 	r := opts.Range

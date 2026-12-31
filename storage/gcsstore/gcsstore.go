@@ -16,14 +16,13 @@
 package gcsstore
 
 import (
-	"bytes"
 	"context"
 	"crypto/fips140"
 	"crypto/md5"
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -217,9 +216,9 @@ func (s *Store) get(ctx context.Context, key string, opts *storage.GetOptions, l
 		}
 		obj = obj.If(gcs.Conditions{GenerationMatch: g})
 	}
-	offset, length := int64(0), int64(-1)
+	offset, length, most := int64(0), int64(-1), storage.MaxSize(ctx)
 	if r := opts.Range; r != nil {
-		offset, length = r.Offset, r.Length
+		offset, length, most = r.Offset, r.Length, math.MaxInt64
 	}
 	return do(ctx, func(ctx context.Context) (storage.Object, error) {
 		r, err := obj.NewRangeReader(ctx, offset, length)
@@ -234,20 +233,9 @@ func (s *Store) get(ctx context.Context, key string, opts *storage.GetOptions, l
 		if t := opts.IfUnmodifiedSince; !t.IsZero() && r.Attrs.LastModified.Truncate(time.Second).After(t) {
 			return storage.Object{}, preconditionFailed(key)
 		}
-		data, err := readAll(r)
+		data, err := storage.ReadUpTo(r, r.Remain(), most)
 		return storage.Object{Data: data, Version: version(r.Attrs.Generation)}, err
 	})
-}
-
-// readAll reads r to its end, into memory of the size that GCS states.
-func readAll(r *gcs.Reader) ([]byte, error) {
-	size := r.Remain()
-	if size < 0 || size > 64<<20 {
-		return io.ReadAll(r)
-	}
-	buf := bytes.NewBuffer(make([]byte, 0, size+bytes.MinRead)) // with room to find the end
-	_, err := buf.ReadFrom(r)
-	return buf.Bytes(), err
 }
 
 func etagMatches(want string, attrs *gcs.ObjectAttrs) bool {

@@ -92,6 +92,9 @@ func (m *Memory) GetVersion(ctx context.Context, key string) ([]byte, string, er
 	if !ok {
 		return nil, "", fmt.Errorf("%w: %s", ErrNotFound, key)
 	}
+	if err := checkSize(ctx, key, int64(len(data))); err != nil {
+		return nil, "", err
+	}
 	return append([]byte(nil), data...), m.version(key), nil
 }
 

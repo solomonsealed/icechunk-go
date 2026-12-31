@@ -185,7 +185,8 @@ and either can append to a repository the other wrote.
 - **A size limit for metadata files**, off by default as upstream has none:
   with `Options.MaxMetadataSize`, a repo info file, snapshot, manifest or
   transaction log that decompresses to more than the limit is refused with
-  `ErrMetadataTooLarge`. zstd can expand a file more than 30,000 times, so
+  `ErrMetadataTooLarge`, and one that is itself larger is not downloaded to
+  its end. zstd can expand a file more than 30,000 times, so
   set it where repositories are not trusted or memory is short (the example
   Worker sets 64 MiB). As upstream, a dictionary-compressed virtual chunk
   location of more than 1,024 bytes is refused. The FlexBuffers in those
@@ -595,7 +596,7 @@ open an issue, which is worth doing for anything long-lived.
   Storage (against Azurite) and the R2 binding (workerd's, on Miniflare's
   local R2), each directly and behind `WithPrefix`, for the same answers
   to missing keys, ranges, conditional reads and writes, repeated reads,
-  deletion, listing, copies and modification times. Memory compares
+  size limits, deletion, listing, copies and modification times. Memory compares
   `IfMatch` with an object's version and `IfUnmodifiedSince` with when it
   was written, as object stores do; local files have no ETag, as upstream's
   local storage has none.

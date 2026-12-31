@@ -38,6 +38,10 @@ func TestFetchBodyIsBounded(t *testing.T) {
 		{"compressed range", storage.RangeOf(640*kib, 640*kib), 206, map[string]any{"content-length": "1000", "content-encoding": "gzip"}, object, "sent more than the 655360 bytes asked for", 13},
 		{"error", storage.RangeOf(640*kib, 640*kib), 403, nil, object, "status 403", 3},
 		{"whole object", nil, 200, nil, object, "", 100},
+		{"whole object within the limit", nil, 200, map[string]any{"content-length": "655360"}, object[:640*kib], "", 10},
+		{"whole object within the limit, size not stated", nil, 200, nil, object[:640*kib], "", 10},
+		{"whole object over the limit", nil, 200, map[string]any{"content-length": "6553600"}, object, "sent more than the 655360 bytes asked for", 1},
+		{"whole object over the limit, size not stated", nil, 200, nil, object, "sent more than the 655360 bytes asked for", 13},
 	} {
 		pulled, left := 0, false
 		pull := js.FuncOf(func(_ js.Value, args []js.Value) any {
@@ -59,9 +63,13 @@ func TestFetchBodyIsBounded(t *testing.T) {
 		})
 		old := js.Global().Get("fetch")
 		js.Global().Set("fetch", fetch)
-		got, err := NewHTTP("https://objects.example", nil).Get(context.Background(), "object", c.opts)
+		ctx := context.Background()
+		if strings.Contains(c.name, "the limit") {
+			ctx = storage.WithMaxSize(ctx, 640*kib)
+		}
+		got, err := NewHTTP("https://objects.example", nil).Get(ctx, "object", c.opts)
 		js.Global().Set("fetch", old)
-		want := object
+		want := c.body
 		if c.opts != nil {
 			want = object[c.opts.Range.Offset:][:c.opts.Range.Length]
 		}

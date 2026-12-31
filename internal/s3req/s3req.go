@@ -5,6 +5,7 @@ package s3req
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
@@ -33,6 +34,9 @@ type Request struct {
 	// Range is the range of the object that a GET asks for, if any. ReadBody
 	// needs it for the answer.
 	Range *storage.ByteRange
+	// MaxSize is the most bytes that a GET takes of a whole object, 0 for no
+	// limit. ReadBody needs it too.
+	MaxSize int64
 }
 
 // httpTimeFormat is net/http.TimeFormat, copied to avoid linking net/http.
@@ -305,9 +309,9 @@ func ReadBody(r Request, status int, length int64, body io.Reader) ([]byte, erro
 	case status != 200 && status != 206:
 		return io.ReadAll(io.LimitReader(body, maxErrorBody))
 	case r.Range == nil:
-		return readUpTo(body, length, math.MaxInt64)
+		return storage.ReadUpTo(body, length, cmp.Or(r.MaxSize, math.MaxInt64))
 	case status == 206:
-		return readUpTo(body, length, r.Range.Length)
+		return storage.ReadUpTo(body, length, r.Range.Length)
 	}
 	offset, n := r.Range.Offset, r.Range.Length
 	outside := func(size int64) error {
@@ -321,36 +325,12 @@ func ReadBody(r Request, status int, length int64, body io.Reader) ([]byte, erro
 	} else if err != nil {
 		return nil, err
 	}
-	data, err := readUpTo(io.LimitReader(body, n), n, n)
+	data, err := storage.ReadUpTo(io.LimitReader(body, n), n, n)
 	if err != nil {
 		return nil, err
 	}
 	if int64(len(data)) < n {
 		return nil, outside(offset + int64(len(data)))
-	}
-	return data, nil
-}
-
-// readUpTo reads r to its end, which should come after size bytes (-1 if
-// that is not known), and fails if there are more than most.
-func readUpTo(r io.Reader, size, most int64) (data []byte, err error) {
-	if most < math.MaxInt64 {
-		r = io.LimitReader(r, most+1)
-	}
-	switch {
-	case size > most: // no need to read it
-	case 0 <= size && size <= 64<<20: // not much memory if it is wrong
-		buf := bytes.NewBuffer(make([]byte, 0, size+bytes.MinRead)) // with room to find the end
-		_, err = buf.ReadFrom(r)
-		data = buf.Bytes()
-	default:
-		data, err = io.ReadAll(r)
-	}
-	if err != nil {
-		return nil, err
-	}
-	if size > most || int64(len(data)) > most {
-		return nil, fmt.Errorf("the server sent more than the %d bytes asked for", most)
 	}
 	return data, nil
 }

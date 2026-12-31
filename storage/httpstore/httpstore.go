@@ -169,6 +169,7 @@ func (h *HTTP) get(ctx context.Context, key string, opts *storage.GetOptions, la
 	if err != nil {
 		return storage.Object{}, fmt.Errorf("httpstore: GET %s: %w", key, err)
 	}
+	r.MaxSize = storage.MaxSize(ctx)
 	resp, err := do(ctx, h.opts, request(r.IfNoneMatch(last.Version)), nil)
 	if err != nil {
 		return storage.Object{}, err
@@ -195,6 +196,7 @@ func (s *S3) Get(ctx context.Context, key string, opts *storage.GetOptions) ([]b
 func (s *S3) get(ctx context.Context, key string, opts *storage.GetOptions, last storage.Object) (storage.Object, error) {
 	resp, err := do(ctx, s.opts, func() (s3req.Request, error) {
 		r, err := s3req.Get(&s.cfg, key, opts, time.Now())
+		r.MaxSize = storage.MaxSize(ctx)
 		return r.IfNoneMatch(last.Version), err
 	}, nil)
 	if err != nil {

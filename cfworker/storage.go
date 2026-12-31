@@ -3,9 +3,11 @@
 package cfworker
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"io"
+	"math"
 	"strconv"
 	"strings"
 	"syscall/js"
@@ -106,12 +108,17 @@ func (r *R2) get(ctx context.Context, key string, opts *storage.GetOptions, last
 		}
 		return storage.Object{}, fmt.Errorf("r2: get %s: response has no body", key)
 	}
+	whole := opts == nil || opts.Range == nil
+	if size, most := obj.Get("size"), storage.MaxSize(ctx); whole && size.Type() == js.TypeNumber && size.Float() > float64(most) {
+		Await(ctx, obj.Get("body").Call("cancel"))
+		return storage.Object{}, fmt.Errorf("r2: get %s: %w: it has %.0f bytes, the limit is %d", key, storage.ErrTooLarge, size.Float(), most)
+	}
 	buf, err := Await(ctx, obj.Call("arrayBuffer"))
 	if err != nil {
 		return storage.Object{}, fmt.Errorf("r2: reading %s: %w", key, err)
 	}
 	data := bytesOf(buf)
-	if opts != nil && opts.Range != nil && int64(len(data)) != opts.Range.Length {
+	if !whole && int64(len(data)) != opts.Range.Length {
 		return storage.Object{}, fmt.Errorf("r2: %s: asked for %d bytes, got %d", key, opts.Range.Length, len(data))
 	}
 	return storage.Object{Data: data, Version: obj.Get("etag").String()}, nil
@@ -233,7 +240,11 @@ func readBody(ctx context.Context, r s3req.Request, resp js.Value, status int, h
 	fits := false // nothing has to be left out
 	switch status {
 	case 200:
-		fits = r.Range == nil || r.Range.Offset == 0 && r.Range.Length == length
+		if most := cmp.Or(r.MaxSize, math.MaxInt64); r.Range == nil {
+			fits = most == math.MaxInt64 || 0 <= length && length <= most
+		} else {
+			fits = r.Range.Offset == 0 && r.Range.Length == length
+		}
 	case 206:
 		fits = r.Range != nil && 0 <= length && length <= r.Range.Length
 	}
@@ -311,6 +322,7 @@ func (h *HTTP) get(ctx context.Context, key string, opts *storage.GetOptions, la
 	if err != nil {
 		return storage.Object{}, fmt.Errorf("fetch %s: %w", key, err)
 	}
+	r.MaxSize = storage.MaxSize(ctx)
 	resp, err := fetch(ctx, request(r.IfNoneMatch(last.Version)), h.header, nil)
 	if err != nil {
 		return storage.Object{}, fmt.Errorf("fetch %s: %w", key, err)
@@ -345,6 +357,7 @@ func (s *S3) Get(ctx context.Context, key string, opts *storage.GetOptions) ([]b
 func (s *S3) get(ctx context.Context, key string, opts *storage.GetOptions, last storage.Object) (storage.Object, error) {
 	resp, err := fetch(ctx, func() (s3req.Request, error) {
 		r, err := s3req.Get(&s.cfg, key, opts, time.Now())
+		r.MaxSize = storage.MaxSize(ctx)
 		return r.IfNoneMatch(last.Version), err
 	}, nil, nil)
 	if err != nil {

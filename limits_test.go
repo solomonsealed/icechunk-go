@@ -3,6 +3,7 @@ package icechunk
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -532,6 +533,163 @@ func TestMaxMetadataSizeRepoInfo(t *testing.T) {
 			t.Errorf("%d of %d updates read before the older file", read, updates)
 		}
 	})
+}
+
+// A file whose content is as large as the limit is read, also if zstd has made
+// it larger.
+func TestMaxMetadataSizeLeavesRoom(t *testing.T) {
+	ctx := context.Background()
+	st := storage.NewMemory(nil)
+	for _, n := range []int{1, 1000, 100_000, 3 << 20} {
+		content := make([]byte, n)
+		rand.Read(content)
+		file, err := format.Encode(format.FileTypeSnapshot, 2, content)
+		if err != nil || len(file) <= n {
+			t.Fatalf("%d bytes in a file of %d, %v", n, len(file), err)
+		}
+		if _, err := st.Put(ctx, "file", file, nil); err != nil {
+			t.Fatal(err)
+		}
+		r := &Repository{storage: st, opts: Options{MaxMetadataSize: int64(n)}}
+		if got, err := r.getMetadata(ctx, "file"); err != nil || !bytes.Equal(got, file) {
+			t.Errorf("a file of %d bytes with a limit of %d: %v", len(file), n, err)
+		}
+	}
+}
+
+// A file that is larger than one within the limit can be is not even read, for
+// any use of any kind of file (#123).
+func TestMaxMetadataSizeOfStoredFiles(t *testing.T) {
+	ctx := context.Background()
+	opts := &Options{MaxMetadataSize: 64 << 10}
+	// enlarge replaces a file with one of 1 MiB.
+	enlarge := func(t *testing.T, st storage.Writer, key string) {
+		t.Helper()
+		if _, err := st.Put(ctx, key, make([]byte, 1<<20), nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	open := func(t *testing.T, st storage.Storage) *Repository {
+		t.Helper()
+		r, err := Open(ctx, st, opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	fixture := func(t *testing.T, name string) *storage.Local {
+		t.Helper()
+		dir := t.TempDir()
+		if err := os.CopyFS(dir, os.DirFS("testdata/"+name)); err != nil {
+			t.Fatal(err)
+		}
+		return storage.NewLocal(dir)
+	}
+	for name, read := range map[string]func(t *testing.T) error{
+		"repo info file, opening": func(t *testing.T) error {
+			_, st, _ := flagRepo(t)
+			enlarge(t, st, repoInfoPath)
+			_, err := Open(ctx, st, opts)
+			return err
+		},
+		"repo info file, looking up a branch": func(t *testing.T) error {
+			_, st, _ := flagRepo(t)
+			r := open(t, st)
+			enlarge(t, st, repoInfoPath)
+			_, err := r.LookupBranch(ctx, "main")
+			return err
+		},
+		"repo info file, creating a branch": func(t *testing.T) error {
+			_, st, c1 := flagRepo(t)
+			r := open(t, st)
+			enlarge(t, st, repoInfoPath)
+			return r.CreateBranch(ctx, "b", c1)
+		},
+		"repo info file, diff": func(t *testing.T) error {
+			_, st, c1 := flagRepo(t)
+			r := open(t, st)
+			enlarge(t, st, repoInfoPath)
+			_, err := r.Diff(ctx, AtSnapshot(InitialSnapshotID), AtSnapshot(c1))
+			return err
+		},
+		"repo info file, rebase": func(t *testing.T) error {
+			_, st, c1 := flagRepo(t)
+			s := flagSession(t, open(t, st))
+			enlarge(t, st, repoInfoPath)
+			return s.checkRebase(ctx, InitialSnapshotID, c1)
+		},
+		"older repo info file": func(t *testing.T) error {
+			st := fixture(t, "generated/features-v2")
+			r := open(t, st)
+			keys, err := st.List(ctx, overwrittenPrefix)
+			if err != nil || len(keys) == 0 {
+				t.Fatalf("older files: %q, %v", keys, err)
+			}
+			for _, key := range keys {
+				enlarge(t, st, key)
+			}
+			for _, err := range r.OpsLog(ctx) {
+				if err != nil {
+					return err
+				}
+			}
+			return nil
+		},
+		"snapshot": func(t *testing.T) error {
+			_, st, c1 := flagRepo(t)
+			r := open(t, st)
+			enlarge(t, st, snapshotsPrefix+c1.String())
+			_, err := r.ReadonlySession(ctx, AtBranch("main"))
+			return err
+		},
+		"manifest": func(t *testing.T) error {
+			_, st, _ := flagRepo(t)
+			s := flagSession(t, open(t, st))
+			keys, err := st.List(ctx, manifestsPrefix)
+			if err != nil || len(keys) != 1 {
+				t.Fatalf("manifests: %q, %v", keys, err)
+			}
+			enlarge(t, st, keys[0])
+			_, _, err = s.GetChunk(ctx, "/x", []uint32{0})
+			return err
+		},
+		"transaction log, diff": func(t *testing.T) error {
+			_, st, c1 := flagRepo(t)
+			enlarge(t, st, "transactions/"+c1.String())
+			_, err := open(t, st).Diff(ctx, AtSnapshot(InitialSnapshotID), AtSnapshot(c1))
+			return err
+		},
+		"transaction log, rebase": func(t *testing.T) error {
+			_, st, c1 := flagRepo(t)
+			s := flagSession(t, open(t, st))
+			enlarge(t, st, "transactions/"+c1.String())
+			return s.checkRebase(ctx, InitialSnapshotID, c1)
+		},
+		"spec v1 branch, opening": func(t *testing.T) error {
+			st := fixture(t, "upstream/test-repo-v1")
+			enlarge(t, st, v1BranchKey("main"))
+			_, err := Open(ctx, st, opts)
+			return err
+		},
+		"spec v1 tag": func(t *testing.T) error {
+			st := fixture(t, "upstream/test-repo-v1")
+			enlarge(t, st, v1TagKey("it works!"))
+			_, err := open(t, st).LookupTag(ctx, "it works!")
+			return err
+		},
+		"spec v1 deleted tag": func(t *testing.T) error {
+			st := fixture(t, "upstream/test-repo-v1")
+			enlarge(t, st, v1TagKey("it works!")+".deleted")
+			_, err := open(t, st).LookupTag(ctx, "it works!")
+			return err
+		},
+	} {
+		// The storage refuses the file: 1/128 and 1 KiB more than the limit
+		// are left for what zstd cannot compress, and for the header.
+		if err := read(t); !errors.Is(err, ErrMetadataTooLarge) || !strings.Contains(err.Error(), "has 1048576 bytes, the limit is 67072") {
+			t.Errorf("%s: %v, want ErrMetadataTooLarge", name, err)
+		}
+	}
 }
 
 // sharedFlexVectors is internal/format's sharedVectors: a FlexBuffer of

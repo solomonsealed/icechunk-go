@@ -3,6 +3,7 @@ package httpstore_test
 import (
 	"bytes"
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"runtime"
@@ -75,6 +76,65 @@ func TestRangeReadIsBounded(t *testing.T) {
 			// The connection holds a few MiB that nobody has read.
 			if n := sent.Load() / mib; n > 48 {
 				t.Errorf("%s, %s: the server got rid of %d MiB of 64", kind, c.name, n)
+			}
+		}
+		srv.Close()
+	}
+}
+
+// A read of a whole object stops at the limit of its context, and allocates in
+// proportion to it, whatever the server sends.
+func TestWholeReadIsBounded(t *testing.T) {
+	const mib = 1 << 20
+	ctx := storage.WithMaxSize(context.Background(), 8*mib)
+	piece := make([]byte, mib)
+	for _, c := range []struct {
+		name     string
+		size     int // of the object, in MiB
+		stated   bool
+		err      error
+		allocate float64 // the most that a read allocates, in MiB
+	}{
+		{"at the limit", 8, true, nil, 1.1 * 8},
+		{"at the limit, size not stated", 8, false, nil, 6 * 8},
+		{"over the limit", 64, true, storage.ErrTooLarge, 1},
+		{"over the limit, size not stated", 256, false, storage.ErrTooLarge, 6 * 8},
+	} {
+		var sent atomic.Int64
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("ETag", `"1"`)
+			if c.stated {
+				w.Header().Set("Content-Length", strconv.Itoa(c.size*mib))
+			}
+			for range c.size {
+				if _, err := w.Write(piece); err != nil {
+					return // the client has gone
+				}
+				sent.Add(mib)
+			}
+		}))
+		s3 := httpstore.NewS3(storage.S3Config{Bucket: "bucket", Endpoint: srv.URL, AccessKeyID: "AK", SecretAccessKey: "SK"}, nil)
+		for kind, read := range map[string]func() ([]byte, error){
+			"HTTP": func() ([]byte, error) { return httpstore.New(srv.URL, nil).Get(ctx, "object", nil) },
+			"S3":   func() ([]byte, error) { return s3.Get(ctx, "object", nil) },
+			"S3, GetVersion": func() ([]byte, error) {
+				data, _, err := s3.GetVersion(ctx, "object")
+				return data, err
+			},
+		} {
+			sent.Store(0)
+			var before, after runtime.MemStats
+			runtime.ReadMemStats(&before)
+			got, err := read()
+			runtime.ReadMemStats(&after)
+			if !errors.Is(err, c.err) || c.err == nil && len(got) != c.size*mib || c.err != nil && got != nil {
+				t.Errorf("%s, %s: %d bytes, %v, want %v", kind, c.name, len(got), err, c.err)
+			}
+			if n := float64(after.TotalAlloc-before.TotalAlloc) / mib; n > c.allocate {
+				t.Errorf("%s, %s: allocated %.1f MiB with a limit of 8", kind, c.name, n)
+			}
+			if n := sent.Load() / mib; n > 48 {
+				t.Errorf("%s, %s: the server got rid of %d MiB", kind, c.name, n)
 			}
 		}
 		srv.Close()
