@@ -3,6 +3,7 @@ package serve
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/url"
 	"slices"
 	"strconv"
@@ -66,6 +67,90 @@ func TestWriteEndpoints(t *testing.T) {
 	// Parent groups were created like zarr-python does.
 	if r := get(t, s, "/zarr/main/weather/zarr.json", nil); r.Status != 200 {
 		t.Errorf("parent group: %d", r.Status)
+	}
+}
+
+// putStore is memory storage that asks a function before each write.
+type putStore struct {
+	*storage.Memory
+	before func(key string) error
+}
+
+func (s *putStore) Put(ctx context.Context, key string, data []byte, opts *storage.PutOptions) (string, error) {
+	if err := s.before(key); err != nil {
+		return "", err
+	}
+	return s.Memory.Put(ctx, key, data, opts)
+}
+
+// The status of a refused write says whether the client has to change the
+// request (400), start from the new state (409) or try again (503), or whether
+// the server failed (500).
+func TestWriteStatus(t *testing.T) {
+	ctx := context.Background()
+	st := &putStore{Memory: storage.NewMemory(nil), before: func(string) error { return nil }}
+	repo, err := icechunk.Create(ctx, st, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err := repo.WritableSession(ctx, "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, spec := range map[string]zarr.ArraySpec{
+		"a":      {Shape: []uint64{600}, ChunkShape: []uint64{600}, DataType: "uint8", Codecs: []zarr.CodecSpec{{Name: "bytes"}}}, // too large to be inline
+		"halved": {Shape: []uint64{2}, ChunkShape: []uint64{2}, DataType: "int8", Filters: []zarr.CodecSpec{zarr.ScaleOffset(0, 2)}},
+	} {
+		if _, err := icezarr.CreateArray(ctx, w, name, spec, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := w.Commit(ctx, "arrays", nil); err != nil {
+		t.Fatal(err)
+	}
+	s := &Service{Repo: repo, WriteToken: "secret"}
+	full := `{"shape":[600],"data":[` + strings.Repeat("7,", 599) + `7]}`
+	failing := func(prefix string, err error) func(string) error {
+		return func(key string) error {
+			if strings.HasPrefix(key, prefix) {
+				return err
+			}
+			return nil
+		}
+	}
+	down := errors.New("connection reset by peer")
+	overtaken := func(key string) error { // another commit of the same chunk comes first
+		if strings.HasPrefix(key, "manifests/") {
+			st.before = func(string) error { return nil }
+			if r := do(t, s, "PUT", "/array/a", "secret", full); r.Status != 201 {
+				t.Errorf("the other commit: %d %s", r.Status, r.Body)
+			}
+		}
+		return nil
+	}
+	for _, c := range []struct {
+		name, array, body string
+		before            func(key string) error
+		want              int
+	}{
+		{"throttled chunk", "a", full, failing("chunks/", storage.ErrThrottled), 503},
+		{"throttled manifest", "a", full, failing("manifests/", storage.ErrThrottled), 503},
+		{"failed chunk", "a", full, failing("chunks/", down), 500},
+		{"failed manifest", "a", full, failing("manifests/", down), 500},
+		{"conflict", "a", full, overtaken, 409},
+		{"no elements", "a", `{"shape":[0],"data":[]}`, nil, 400},
+		{"value that a codec refuses", "halved", `{"shape":[2],"data":[100,1]}`, nil, 400},
+		{"region past the end", "a", `{"start":[599],"shape":[2],"data":[1,1]}`, nil, 400},
+		{"start past the end", "a", `{"start":[18446744073709551615],"shape":[2],"data":[1,1]}`, nil, 400},
+		{"wrong dimensions", "a", `{"shape":[1,1],"data":[1]}`, nil, 400},
+		{"nothing wrong", "a", full, nil, 201},
+	} {
+		if st.before = c.before; c.before == nil {
+			st.before = func(string) error { return nil }
+		}
+		if r := do(t, s, "PUT", "/array/"+c.array, "secret", c.body); r.Status != c.want {
+			t.Errorf("%s: %d %s, want %d", c.name, r.Status, r.Body, c.want)
+		}
 	}
 }
 
