@@ -280,6 +280,9 @@ func (r *Repository) updateRepo(ctx context.Context, mutate func(doc *repoDoc, b
 				}
 			}
 		}
+		r.mu.Lock()
+		gen := r.infoGen
+		r.mu.Unlock()
 		if _, err := w.Put(ctx, repoInfoPath, enc, ws.repoInfo(doc.specVersion, storage.PutOptions{IfMatch: version})); err != nil {
 			if errors.Is(err, storage.ErrPreconditionFailed) {
 				continue
@@ -288,7 +291,11 @@ func (r *Repository) updateRepo(ctx context.Context, mutate func(doc *repoDoc, b
 		}
 		if info, err := parseRepoInfo(enc, 0); err == nil {
 			r.mu.Lock()
-			r.info, r.infoAt = info, time.Now()
+			at := time.Now()
+			if r.infoGen != gen {
+				at = time.Time{} // the next lookup finds out whose file is newer
+			}
+			r.setInfo(info, at)
 			r.mu.Unlock()
 		}
 		return nil
