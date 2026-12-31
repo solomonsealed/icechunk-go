@@ -153,8 +153,8 @@ func (s *Session) ChunkRefs(ctx context.Context, path string) iter.Seq2[ChunkEnt
 	return s.chunkRefs(ctx, path, nil)
 }
 
-// chunkRefs is ChunkRefs, skipping the manifests that hold no chunk whose
-// leading coordinates are lead.
+// chunkRefs is ChunkRefs, skipping the stored chunks whose leading
+// coordinates are not lead. The session's own edits all come.
 func (s *Session) chunkRefs(ctx context.Context, path string, lead []uint32) iter.Seq2[ChunkEntry, error] {
 	return func(yield func(ChunkEntry, error) bool) {
 		n, err := s.arrayNode(path)
@@ -188,7 +188,7 @@ func (s *Session) chunkRefs(ctx context.Context, path string, lead []uint32) ite
 					yield(ChunkEntry{}, err)
 					return
 				}
-				err = m.forEach(n.ID, func(coords []uint32, ref *ChunkRef) error {
+				err = m.forEachUnder(n.ID, lead, func(coords []uint32, ref *ChunkRef) error {
 					if !mr.contains(coords) || !n.Array.validChunkCoord(coords) {
 						return nil
 					}

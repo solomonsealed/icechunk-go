@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"net/http"
@@ -379,5 +380,60 @@ func TestFSDirectories(t *testing.T) {
 	}
 	if data, err := fs.ReadFile(fsys, "scalar/c"); err != nil || !bytes.Equal(data, int32Bytes(7)) {
 		t.Errorf("scalar/c: %v, %v", data, err)
+	}
+}
+
+// Walking the file system finds the chunks of a directory among the sorted refs
+// of a manifest. It read them all, twice, for each directory of chunks (#124), so
+// that twice as many chunks took four times as long.
+func TestFSWalkCost(t *testing.T) {
+	ctx := context.Background()
+	walk := func(days int) float64 {
+		repo, err := icechunk.Create(ctx, storage.NewMemory(nil), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w, err := repo.WritableSession(ctx, "main")
+		if err != nil {
+			t.Fatal(err)
+		}
+		doc := fmt.Appendf(nil, `{"zarr_format":3,"node_type":"array","shape":[%d,10,5],"data_type":"uint8",
+			"chunk_grid":{"name":"regular","configuration":{"chunk_shape":[1,1,1]}},
+			"chunk_key_encoding":{"name":"default","configuration":{"separator":"/"}},
+			"fill_value":0,"codecs":[{"name":"bytes"}],"attributes":{}}`, days)
+		if err := w.CreateNode(ctx, "/a", doc); err != nil {
+			t.Fatal(err)
+		}
+		for i := range days * 50 {
+			if err := w.SetChunk(ctx, "/a", []uint32{uint32(i / 50), uint32(i / 5 % 10), uint32(i % 5)}, []byte{1}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := w.Commit(ctx, "chunks", nil); err != nil {
+			t.Fatal(err)
+		}
+		s, err := repo.ReadonlySession(ctx, icechunk.AtBranch("main"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		fsys, err := s.FS(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return testing.AllocsPerRun(1, func() {
+			files := 0
+			err := fs.WalkDir(fsys, "a/c", func(_ string, d fs.DirEntry, err error) error {
+				if err == nil && !d.IsDir() {
+					files++
+				}
+				return err
+			})
+			if err != nil || files != days*50 {
+				t.Errorf("%d files of %d, %v", files, days*50, err)
+			}
+		})
+	}
+	if one, two := walk(10), walk(20); two > 2.5*one {
+		t.Errorf("walking 500 chunks makes %.0f allocations, and walking 1,000 makes %.0f", one, two)
 	}
 }
