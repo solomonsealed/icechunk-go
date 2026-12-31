@@ -137,3 +137,47 @@ func TestCacheSharesFailures(t *testing.T) {
 		})
 	}
 }
+
+// One value that is larger than the budget is kept until the next load, beside
+// what fits. A cache without a budget keeps nothing.
+func TestCacheKeepsOneLargeValue(t *testing.T) {
+	c := New[string](10)
+	loads := map[string]int{}
+	get := func(c *Cache[string], key string, size int64, want int) {
+		t.Helper()
+		v, err := c.Get(context.Background(), key, func() (any, int64, error) { loads[key]++; return key, size, nil })
+		if v != key || err != nil || loads[key] != want {
+			t.Errorf("%s: %v, %v after %d loads, want %d", key, v, err, loads[key], want)
+		}
+	}
+	get(c, "small", 4, 1)
+	get(c, "large", 11, 1)
+	get(c, "large", 11, 1)
+	get(c, "small", 4, 1) // is still there, and leaves the large one
+	get(c, "large", 11, 1)
+	get(c, "larger", 100, 1) // replaces it
+	get(c, "larger", 100, 1)
+	get(c, "large", 11, 2)
+	get(c, "new", 5, 1) // drops it, though both would fit beside "small"
+	get(c, "large", 11, 3)
+	get(c, "small", 4, 1)
+	get(c, "new", 5, 1)
+	if c.used != 9 {
+		t.Errorf("%d bytes used of the budget, want 9", c.used)
+	}
+	// The large value goes before the load begins, not after.
+	c.Get(context.Background(), "next", func() (any, int64, error) {
+		if c.large != nil {
+			t.Error("the large value takes memory during the next load")
+		}
+		return nil, 0, errors.New("no")
+	})
+
+	clear(loads)
+	for _, budget := range []int64{0, -1} {
+		none := New[string](budget)
+		get(none, "large", 11, 1)
+		get(none, "large", 11, 2)
+		clear(loads)
+	}
+}
