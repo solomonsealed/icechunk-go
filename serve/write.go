@@ -236,7 +236,11 @@ func ndFromJSON(dt zarr.DataType, shape []uint64, data []any) (*zarr.NDArray, er
 				return nil, fmt.Errorf("invalid integer %v", v)
 			}
 		}
-		nd, err = zarr.FromValues(shape, dt, vals)
+		if dt.Kind == zarr.KindInt {
+			nd, err = zarr.FromValues(shape, dt, vals) // checks the range
+		} else {
+			nd, err = zarr.FromSlice(shape, vals)
+		}
 	case dt.Kind == zarr.KindUint:
 		vals := make([]uint64, len(data))
 		for i, v := range data {
