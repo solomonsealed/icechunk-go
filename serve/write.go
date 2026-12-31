@@ -175,8 +175,16 @@ func (s *Service) write(ctx context.Context, r *Request) (*Response, error) {
 		if err != nil {
 			return nil, badRequest("%v", err)
 		}
-		if err := arr.Write(ctx, body.Start, nd); err != nil {
+		if err := checkRegion(arr.Shape(), body.Start, body.Shape); err != nil {
 			return nil, badRequest("%v", err)
+		}
+		if err := arr.Write(ctx, body.Start, nd); err != nil {
+			// A codec of the array can refuse a value. Otherwise the request is
+			// good, and the storage failed or a stored chunk is bad.
+			if strings.HasPrefix(err.Error(), "zarr: encoding chunk ") {
+				return nil, badRequest("%v", err)
+			}
+			return nil, err
 		}
 		message = fmt.Sprintf("write /%s at %v", strings.Trim(target, "/"), body.Start)
 	default:
@@ -191,6 +199,19 @@ func (s *Service) write(ctx context.Context, r *Request) (*Response, error) {
 		resp.Status = 201
 	}
 	return resp, err
+}
+
+// checkRegion refuses a region that does not lie within an array.
+func checkRegion(array, start, count []uint64) error {
+	if len(start) != len(array) || len(count) != len(array) {
+		return fmt.Errorf("start %v and shape %v need %d dimensions, as the array has", start, count, len(array))
+	}
+	for d, n := range array {
+		if start[d] > n || count[d] > n-start[d] {
+			return fmt.Errorf("%d elements from %d along dimension %d, which has %d", count[d], start[d], d, n)
+		}
+	}
+	return nil
 }
 
 // ndFromJSON converts a flat JSON list into an NDArray of data type dt.

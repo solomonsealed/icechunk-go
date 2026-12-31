@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"fmt"
+	"math"
 	"strings"
 	"sync"
 	"testing"
@@ -85,6 +87,58 @@ func TestReadJSONBytes(t *testing.T) {
 		read(ctx, &out, s, "b", sel, true)
 		if got := out.String(); got != want+"\n" {
 			t.Errorf("read -json -slice %q printed %swant %s", sel, got, want)
+		}
+	}
+}
+
+// read prints a line for each row, with every digit of an integer. It took the
+// values through JSON, which rounded integers to float64 (#137).
+func TestReadPrintsRows(t *testing.T) {
+	ctx := context.Background()
+	repo, err := icechunk.Create(ctx, storage.NewMemory(nil), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := repo.WritableSession(ctx, "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, c := range []struct {
+		dataType string
+		shape    []uint64
+		values   any
+		want     string
+	}{
+		{"int64", []uint64{2, 2}, []int64{1735689600000000001, 9007199254740993, 1234567, -3}, "[1735689600000000001 9007199254740993]\n[1234567 -3]\n"},
+		{"uint64", []uint64{2}, []uint64{math.MaxUint64, 1}, "[18446744073709551615 1]\n"},
+		{"int32", []uint64{2}, []int32{20261229, 7}, "[20261229 7]\n"},
+		{"uint8", []uint64{2, 2}, []uint8{1, 2, 3, 4}, "[1 2]\n[3 4]\n"},
+		{"int16", []uint64{1, 2, 1}, []int16{-5, 6}, "[-5]\n[6]\n"},
+		{"float32", []uint64{2, 2}, []float32{0.1, 1e-7, 16777216, 1e10}, "[0.1 1e-07]\n[1.6777216e+07 1e+10]\n"},
+		{"float64", []uint64{2, 2}, []float64{1e8, math.NaN(), math.Inf(-1), -2.5}, "[1e+08 NaN]\n[-Inf -2.5]\n"},
+		{"complex64", []uint64{2}, []complex64{1 + 2i, 3}, "[(1+2i) (3+0i)]\n"},
+		{"bool", []uint64{2}, []bool{true, false}, "[true false]\n"},
+		{"string", []uint64{2}, []string{"a b", "é"}, "[a b é]\n"},
+		{"r16", []uint64{2}, [][]byte{{0, 1}, {254, 255}}, "[AAE= /v8=]\n"},
+		{"int64", nil, []int64{9007199254740993}, "9007199254740993\n"},
+		{"int64", []uint64{2, 0}, []int64{}, "[]\n"},
+	} {
+		name := fmt.Sprintf("a%d", i)
+		arr, err := icezarr.CreateArray(ctx, s, name, zarr.ArraySpec{Shape: c.shape, DataType: c.dataType}, nil)
+		if err != nil {
+			t.Fatalf("%s: %v", c.dataType, err)
+		}
+		nd, err := zarr.FromValues(c.shape, arr.DataType(), c.values)
+		if err != nil {
+			t.Fatalf("%s: %v", c.dataType, err)
+		}
+		if err := arr.Write(ctx, make([]uint64, len(c.shape)), nd); err != nil {
+			t.Fatal(err)
+		}
+		var out bytes.Buffer
+		read(ctx, &out, s, name, "", false)
+		if _, got, _ := strings.Cut(out.String(), "\n"); got != c.want {
+			t.Errorf("%s %v printed\n%swant\n%s", c.dataType, c.shape, got, c.want)
 		}
 	}
 }

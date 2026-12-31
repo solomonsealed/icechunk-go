@@ -1170,8 +1170,11 @@ func (s *Session) checkRebase(ctx context.Context, base, tip SnapshotID) error {
 	}
 	for _, id := range between {
 		raw, err := s.repo.storage.Get(s.repo.req(ctx), "transactions/"+id.String(), nil)
+		if isNotFound(err) {
+			return conflict(fmt.Sprintf("the transaction log of commit %s is missing", id))
+		}
 		if err != nil {
-			return conflict(fmt.Sprintf("cannot read transaction log of %s: %v", id, err))
+			return fmt.Errorf("icechunk: rebasing: reading transaction log of %s: %w", id, err)
 		}
 		tx, err := parseTxLog(raw, s.repo.opts.MaxMetadataSize)
 		if err != nil {
