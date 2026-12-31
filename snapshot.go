@@ -2,9 +2,12 @@ package icechunk
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	flatbuffers "github.com/google/flatbuffers/go"
@@ -147,6 +150,11 @@ type Snapshot struct {
 	flushedAt time.Time
 	message   string
 	numNodes  int
+
+	// byPath returns the nodes in the order of their paths. The first call
+	// looks at every node, so only listings and lookups that find nothing ask
+	// for it.
+	byPath func() sortedNodes
 }
 
 func parseSnapshot(raw []byte, limit int64) (s *Snapshot, err error) {
@@ -166,7 +174,67 @@ func parseSnapshot(raw []byte, limit int64) (s *Snapshot, err error) {
 	s.flushedAt = microsToTime(root.FlushedAt())
 	s.message = string(root.Message())
 	s.numNodes = root.NodesLength()
+	s.byPath = sync.OnceValue(func() sortedNodes { return sortNodes(root, len(buf)) })
 	return s, nil
+}
+
+// sortedNodes are the nodes of a snapshot in the order of their paths.
+type sortedNodes struct {
+	root  *fbs.Snapshot
+	order []int // their indices in the snapshot, or nil if that has them in order
+}
+
+// sortNodes returns the nodes of a snapshot of size bytes in order. The format
+// wants them stored that way, but icechunk-python 0.2.0 to 1.1.2 compared paths
+// name by name instead of byte by byte, and stored /a/b before /a-b.
+func sortNodes(root *fbs.Snapshot, size int) sortedNodes {
+	stored := sortedNodes{root: root}
+	n := root.NodesLength()
+	sorted := true
+	var ns fbs.NodeSnapshot
+	var last []byte
+	for i := range n {
+		root.Nodes(&ns, i)
+		path := ns.Path()
+		if size -= len(path); size < 0 {
+			// Nodes share paths, which no writer does. Comparing them may
+			// take time far beyond the size of the file.
+			return stored
+		}
+		sorted = sorted && bytes.Compare(last, path) <= 0
+		last = path
+	}
+	if sorted {
+		return stored
+	}
+	order := make([]int, n)
+	for i := range order {
+		order[i] = i
+	}
+	slices.SortStableFunc(order, func(i, j int) int {
+		root.Nodes(&ns, i)
+		path := ns.Path()
+		root.Nodes(&ns, j)
+		return bytes.Compare(path, ns.Path())
+	})
+	return sortedNodes{root: root, order: order}
+}
+
+// at sets ns to node i.
+func (sn sortedNodes) at(ns *fbs.NodeSnapshot, i int) {
+	if sn.order != nil {
+		i = sn.order[i]
+	}
+	sn.root.Nodes(ns, i)
+}
+
+// first returns the index of the first node whose path is not before path.
+func (sn sortedNodes) first(path string) int {
+	var ns fbs.NodeSnapshot
+	return sort.Search(sn.root.NodesLength(), func(i int) bool {
+		sn.at(&ns, i)
+		return string(ns.Path()) >= path
+	})
 }
 
 // ID returns the snapshot id.
@@ -244,21 +312,54 @@ func (s *Snapshot) Node(path string) (n *Node, err error) {
 	if err != nil {
 		return nil, err
 	}
-	key := []byte(path)
-	count := s.root.NodesLength()
-	var ns fbs.NodeSnapshot
-	i := sort.Search(count, func(i int) bool {
-		s.root.Nodes(&ns, i)
-		return bytes.Compare(ns.Path(), key) >= 0
-	})
-	if i < count {
-		s.root.Nodes(&ns, i)
-		if bytes.Equal(ns.Path(), key) {
+	// A node that is found among the nodes as they are stored is the right
+	// one, whether all of them are in order or not.
+	n, err = s.nodeIn(sortedNodes{root: s.root}, path)
+	if errors.Is(err, ErrNodeNotFound) {
+		if nodes := s.byPath(); nodes.order != nil {
+			return s.nodeIn(nodes, path)
+		}
+	}
+	return n, err
+}
+
+// nodeIn looks a normalized path up among nodes.
+func (s *Snapshot) nodeIn(nodes sortedNodes, path string) (*Node, error) {
+	if i := nodes.first(path); i < s.root.NodesLength() {
+		var ns fbs.NodeSnapshot
+		if nodes.at(&ns, i); string(ns.Path()) == path {
 			d := nodeDecoder{buf: s.buf, sharer: sharerOf(s.buf)}
 			return d.node(&ns)
 		}
 	}
 	return nil, fmt.Errorf("%w: %s", ErrNodeNotFound, path)
+}
+
+// children calls yield with the name and the id of each node directly below
+// base, which is "/" or the path of a group and "/". It decodes nothing else
+// of them, and steps over what is below them.
+func (s *Snapshot) children(base string, yield func(name string, id NodeID)) (err error) {
+	defer recoverFormat(&err)
+	d := nodeDecoder{buf: s.buf, sharer: sharerOf(s.buf)}
+	nodes := s.byPath()
+	var ns fbs.NodeSnapshot
+	for i := nodes.first(base); i < s.root.NodesLength(); i++ {
+		nodes.at(&ns, i)
+		name, ok := strings.CutPrefix(d.path(&ns), base)
+		if !ok {
+			break
+		}
+		if child, _, deeper := strings.Cut(name, "/"); deeper {
+			// '0' is the byte after '/'. max keeps the loop from going back in
+			// a file whose nodes share paths, which may be out of order.
+			i = max(i, nodes.first(base+child+"0")-1)
+		} else if name != "" {
+			var id NodeID
+			copy(id[:], ns.Id(nil).Bytes())
+			yield(name, id)
+		}
+	}
+	return nil
 }
 
 // Nodes returns every node, sorted by path.
@@ -267,14 +368,22 @@ func (s *Snapshot) Node(path string) (n *Node, err error) {
 // hold. Those nodes then share the slice it decodes to (see nodeDecoder):
 // treat the slices of a node as read-only, or copy them. No writer stores
 // anything but the names of dimensions that way.
-func (s *Snapshot) Nodes() (out []*Node, err error) {
+func (s *Snapshot) Nodes() ([]*Node, error) { return s.nodesUnder("") }
+
+// nodesUnder is Nodes for the nodes whose path begins with prefix.
+func (s *Snapshot) nodesUnder(prefix string) (out []*Node, err error) {
 	defer recoverFormat(&err)
-	count := vecLen(s.root.NodesLength(), s.buf)
-	out = make([]*Node, 0, count)
 	d := nodeDecoder{buf: s.buf, sharer: sharerOf(s.buf)}
+	nodes := s.byPath()
+	first, start := nodes.first(prefix), []byte(prefix)
 	var ns fbs.NodeSnapshot
-	for i := 0; i < count; i++ {
-		s.root.Nodes(&ns, i)
+	count := sort.Search(vecLen(s.root.NodesLength(), s.buf)-first, func(i int) bool {
+		nodes.at(&ns, first+i)
+		return !bytes.HasPrefix(ns.Path(), start)
+	})
+	out = make([]*Node, 0, count)
+	for i := range count {
+		nodes.at(&ns, first+i)
 		n, err := d.node(&ns)
 		if err != nil {
 			return nil, err
