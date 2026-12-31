@@ -43,6 +43,7 @@ import (
 
 	icechunk "github.com/solomonsealed/icechunk-go"
 	"github.com/solomonsealed/icechunk-go/icezarr"
+	"github.com/solomonsealed/icechunk-go/storage"
 	zarr "github.com/solomonsealed/zarr-go"
 )
 
@@ -120,9 +121,17 @@ func errorResponse(err error) *Response {
 		status = 404
 	case errors.Is(err, icechunk.ErrNotAnArray), errors.Is(err, zarr.ErrUnsupported):
 		status = 400
-	case errors.Is(err, icechunk.ErrChunkModified):
-		// The object behind a virtual chunk changed since it was referenced.
+	case errors.Is(err, icechunk.ErrChunkModified), errors.Is(err, icechunk.ErrConflict):
+		// The object behind a virtual chunk changed since it was referenced,
+		// or another commit changed what a write changes.
 		status = 409
+	case errors.Is(err, icechunk.ErrNoChanges):
+		status = 400 // a write of no elements
+	case errors.Is(err, icechunk.ErrRepositoryNotOnline), errors.Is(err, icechunk.ErrFeatureDisabled),
+		errors.Is(err, icechunk.ErrReadOnlyStorage):
+		status = 403
+	case errors.Is(err, storage.ErrThrottled), errors.Is(err, icechunk.ErrTooManyRetries):
+		status = 503 // try again later
 	}
 	body, _ := json.Marshal(map[string]string{"error": err.Error()})
 	return &Response{Status: status, Header: map[string]string{"content-type": "application/json"}, Body: body}
