@@ -53,7 +53,8 @@ type Options struct {
 	VirtualChunkContainers map[string]storage.Storage
 
 	// CacheBytes bounds the memory used to cache decoded snapshots and
-	// manifests. Zero means 256 MiB; negative disables caching.
+	// manifests, and the nodes of the arrays whose chunks are read or written.
+	// Zero means 256 MiB; negative disables caching.
 	CacheBytes int64
 
 	// MaxMetadataSize bounds, in bytes, what a metadata file (the repo info
@@ -116,10 +117,12 @@ type Repository struct {
 	refreshes uint64    // calls of Refresh
 }
 
-// cacheKey names a snapshot or manifest in Repository.cache.
+// cacheKey names a snapshot, a manifest or a node of a snapshot in
+// Repository.cache.
 type cacheKey struct {
-	kind byte // 's' snapshot, 'm' manifest
-	id   ObjectID12
+	kind byte       // 's' snapshot, 'm' manifest, 'n' node
+	id   ObjectID12 // of the snapshot or manifest
+	path string     // of the node
 }
 
 // Open opens the repository rooted at st, detecting its spec version.
@@ -569,6 +572,25 @@ func (r *Repository) Snapshot(ctx context.Context, id SnapshotID) (*Snapshot, er
 		return nil, err
 	}
 	return v.(*Snapshot), nil
+}
+
+// node returns the node at path of snap, which is snapshot id, and caches it.
+// The node of an array lists all of the array's manifests, so decoding it for
+// each chunk would take far longer than finding the chunk. It is shared:
+// callers must not change it. Nothing is fetched, so a request may wait for
+// another one's node, whatever their storage.Scope.
+func (r *Repository) node(id SnapshotID, snap *Snapshot, path string) (*Node, error) {
+	v, err := r.cache.Get(context.Background(), cacheKey{kind: 'n', id: id, path: path}, func() (any, int64, error) {
+		n, err := snap.Node(path)
+		if err != nil {
+			return nil, 0, err
+		}
+		return n, n.size(), nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return v.(*Node), nil
 }
 
 func (r *Repository) manifest(ctx context.Context, id ManifestID) (*Manifest, error) {

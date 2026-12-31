@@ -75,7 +75,7 @@ func TestChunkRefBeyondInt64(t *testing.T) {
 		if got, rerr := s.ChunkRef(ctx, "/v", at); err == nil || !strings.Contains(err.Error(), "ends beyond") || got != nil || rerr != nil {
 			t.Errorf("SetVirtualRef of %d bytes at offset %d: %v, recorded %+v, %v", c.length, c.offset, err, got, rerr)
 		}
-		if err := s.setChunkRef("/v", at, ref, func(*Node) error { return nil }); err != nil {
+		if err := s.setChunkRef(at, ref, func() (*Node, error) { return s.nodeLocked("/v") }); err != nil {
 			t.Fatal(err)
 		}
 	}

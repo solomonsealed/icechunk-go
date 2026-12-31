@@ -45,20 +45,29 @@ func (h *ArrayHandle) Path() string { return h.path }
 
 // Node returns the handle's array as the session now sees it, with its
 // current zarr.json and shape, or ErrNodeNotFound once it is deleted or
-// replaced.
+// replaced. The slices of the node are read-only (see Session.Node).
 func (h *ArrayHandle) Node() (*Node, error) {
+	n, err := h.node()
+	if err != nil {
+		return nil, err
+	}
+	return n.clone(), nil
+}
+
+// node is Node, whose result the callers must not change.
+func (h *ArrayHandle) node() (*Node, error) {
 	h.s.mu.RLock()
 	defer h.s.mu.RUnlock()
 	return h.nodeLocked()
 }
 
-// nodeLocked is Node, for callers holding the session's lock.
+// nodeLocked is node, for callers holding the session's lock.
 func (h *ArrayHandle) nodeLocked() (*Node, error) {
 	s := h.s
 	if g := h.cur.Load(); g != nil && g.gen == s.gen {
 		return g.n, nil
 	}
-	n, err := s.nodeLocked(h.path)
+	n, err := s.chunkNodeLocked(h.path)
 	if err != nil {
 		return nil, err
 	}
@@ -112,11 +121,11 @@ func (h *ArrayHandle) GetChunkRange(ctx context.Context, coords []uint32, offset
 // and that its zarr.json is zarrJSON, are made under the session's lock,
 // together with recording the chunk.
 func (h *ArrayHandle) SetChunk(ctx context.Context, coords []uint32, data, zarrJSON []byte) error {
-	n, err := h.Node()
+	n, err := h.node()
 	if err != nil {
 		return err
 	}
-	return h.s.putChunk(ctx, n, coords, data, h.check(coords, zarrJSON))
+	return h.s.putChunk(ctx, n, coords, data, h.find(coords, zarrJSON))
 }
 
 // DeleteChunk removes the chunk at coords, so that readers see the fill
@@ -125,14 +134,14 @@ func (h *ArrayHandle) DeleteChunk(ctx context.Context, coords []uint32, zarrJSON
 	if _, err := h.s.writable(); err != nil {
 		return err
 	}
-	n, err := h.Node()
+	n, err := h.node()
 	if err != nil {
 		return err
 	}
 	if err := h.s.checkCoords(n, coords); err != nil {
 		return err
 	}
-	return h.s.setChunkRef(n.Path, coords, nil, h.check(coords, zarrJSON))
+	return h.s.setChunkRef(coords, nil, h.find(coords, zarrJSON))
 }
 
 // SetMetadata stores zarrJSON, an array's zarr.json, as the zarr.json of
@@ -146,15 +155,18 @@ func (h *ArrayHandle) SetMetadata(ctx context.Context, zarrJSON, expected []byte
 	return h.s.setMetadata(h.path, zarrJSON, h.checkNode(expected))
 }
 
-// check accepts the node a chunk is about to be recorded on: the handle's
-// own, with zarr.json zarrJSON (if not nil) and coords inside its grid.
-func (h *ArrayHandle) check(coords []uint32, zarrJSON []byte) func(*Node) error {
-	checkNode := h.checkNode(zarrJSON)
-	return func(cur *Node) error {
-		if err := checkNode(cur); err != nil {
-			return err
+// find returns the node a chunk is about to be recorded on: the handle's own,
+// with zarr.json zarrJSON (if not nil) and coords inside its grid.
+func (h *ArrayHandle) find(coords []uint32, zarrJSON []byte) func() (*Node, error) {
+	return func() (*Node, error) {
+		cur, err := h.nodeLocked()
+		if err != nil {
+			return nil, err
 		}
-		return h.s.checkCoords(cur, coords)
+		if err := h.checkNode(zarrJSON)(cur); err != nil {
+			return nil, err
+		}
+		return cur, h.s.checkCoords(cur, coords)
 	}
 }
 
