@@ -42,6 +42,31 @@ type Node struct {
 	Array *ArrayInfo
 }
 
+// clone returns a copy of n that shares its slices.
+func (n *Node) clone() *Node {
+	c := *n
+	if n.Array != nil {
+		a := *n.Array
+		c.Array = &a
+	}
+	return &c
+}
+
+// size returns about how many bytes a cache entry with n takes.
+func (n *Node) size() int64 {
+	size := 400 + len(n.Path) + len(n.ZarrMetadata) // 400 for the structs, the cache's own included
+	if a := n.Array; a != nil {
+		size += 16*len(a.Shape) + 16*len(a.DimensionNames) + 40*len(a.Manifests)
+		for _, name := range a.DimensionNames {
+			size += len(name)
+		}
+		for _, mr := range a.Manifests {
+			size += 8 * len(mr.Extents)
+		}
+	}
+	return int64(size)
+}
+
 // ArrayInfo is the Icechunk-level description of an array node.
 type ArrayInfo struct {
 	Shape []DimensionShape

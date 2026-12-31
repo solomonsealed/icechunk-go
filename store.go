@@ -447,15 +447,16 @@ func (s *Session) setChunkIfAbsent(ctx context.Context, path string, coords []ui
 	if err != nil || ref != nil {
 		return err
 	}
-	same := sameNode(n)
-	err = s.putChunk(ctx, n, coords, data, func(cur *Node) error {
-		if err := same(cur); err != nil {
-			return err
+	same := s.sameNode(n)
+	err = s.putChunk(ctx, n, coords, data, func() (*Node, error) {
+		cur, err := same()
+		if err != nil {
+			return nil, err
 		}
 		if e, ok := s.cs.chunks[cur.ID][coordsKey(coords)]; ok && e.ref != nil {
-			return errChunkKept
+			return nil, errChunkKept
 		}
-		return nil
+		return cur, nil
 	})
 	if errors.Is(err, errChunkKept) {
 		return nil
@@ -525,7 +526,7 @@ func (st *Store) DeleteDir(ctx context.Context, prefix string) error {
 		}
 	}
 	for _, c := range coords {
-		if err := s.setChunkRef(n.Path, c, nil, sameNode(n)); err != nil {
+		if err := s.setChunkRef(c, nil, s.sameNode(n)); err != nil {
 			return err
 		}
 	}
