@@ -187,7 +187,8 @@ and either can append to a repository the other wrote.
   they decode to as well.
 - **An HTTP service** (`serve`): JSON API plus a read-only Zarr store, so
   zarr-python, zarrita.js and similar clients can read a repository through a
-  Worker, and optional token-protected endpoints that create and write arrays.
+  Worker, and optional token-protected endpoints that create and write arrays
+  (a write without the token is answered before its body is read).
   The summary reads a spec v2 repository's repo info file once, and `HEAD`
   on a Zarr key answers from the snapshot and manifests without fetching
   the chunk (a virtual chunk's source is checked with a one-byte read, so

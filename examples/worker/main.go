@@ -145,13 +145,7 @@ func main() {
 		if err != nil {
 			return nil, err
 		}
-		req := &serve.Request{Method: r.Method, URL: r.URL, Header: r.Header}
-		if r.Method == "POST" || r.Method == "PUT" {
-			if req.Body, err = r.Body(ctx); err != nil {
-				return nil, err
-			}
-		}
-		resp := s.Handle(ctx, req)
+		resp := s.Handle(ctx, &serve.Request{Method: r.Method, URL: r.URL, Header: r.Header, ReadBody: r.Body})
 		return &cfworker.Response{Status: resp.Status, Header: resp.Header, Body: resp.Body}, nil
 	})
 }
