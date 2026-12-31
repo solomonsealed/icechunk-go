@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"sync"
 	"testing"
 
@@ -38,9 +39,21 @@ func TestArrayHandleChunks(t *testing.T) {
 		if err != nil || !ok || !bytes.Equal(data, c.want) {
 			t.Errorf("GetChunkRange(%d, %d): %v, %v, %v; want %v", c.offset, c.length, data, ok, err, c.want)
 		}
+		if data, ok, err = s.GetChunkRange(ctx, "a", []uint32{1}, c.offset, c.length); err != nil || !ok || !bytes.Equal(data, c.want) {
+			t.Errorf("GetChunkRange(%d, %d) of the session: %v, %v, %v; want %v", c.offset, c.length, data, ok, err, c.want)
+		}
+		if data, err = s.Store().GetRange(ctx, "a/c/1", c.offset, c.length); err != nil || !bytes.Equal(data, c.want) {
+			t.Errorf("GetRange(%d, %d): %v, %v; want %v", c.offset, c.length, data, err, c.want)
+		}
 	}
-	if _, _, err := h.GetChunkRange(ctx, []uint32{1}, -9, 0); err == nil {
-		t.Error("a suffix longer than the chunk: no error")
+	for _, offset := range []int64{-9, math.MinInt64} {
+		_, _, err := h.GetChunkRange(ctx, []uint32{1}, offset, 0)
+		if re, ok := errors.AsType[*icechunk.RangeError](err); !ok || re.Size != 8 {
+			t.Errorf("a suffix of %d bytes, longer than the chunk: %v", -offset, err)
+		}
+	}
+	if data, err := s.Store().GetRange(ctx, "a/zarr.json", -1, -1); err != nil || string(data) != "}" {
+		t.Errorf("the end of a zarr.json: %q, %v", data, err)
 	}
 
 	if err := h.SetChunk(ctx, []uint32{0}, int32Bytes(7, 8), nil); err != nil {
