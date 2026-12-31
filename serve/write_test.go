@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	icechunk "github.com/solomonsealed/icechunk-go"
@@ -70,7 +71,8 @@ func TestWriteEndpoints(t *testing.T) {
 	}
 }
 
-// putStore is memory storage that asks a function before each write.
+// putStore is memory storage that asks a function before each write. A commit
+// makes several at once.
 type putStore struct {
 	*storage.Memory
 	before func(key string) error
@@ -119,9 +121,9 @@ func TestWriteStatus(t *testing.T) {
 		}
 	}
 	down := errors.New("connection reset by peer")
+	var came atomic.Bool
 	overtaken := func(key string) error { // another commit of the same chunk comes first
-		if strings.HasPrefix(key, "manifests/") {
-			st.before = func(string) error { return nil }
+		if strings.HasPrefix(key, "manifests/") && !came.Swap(true) {
 			if r := do(t, s, "PUT", "/array/a", "secret", full); r.Status != 201 {
 				t.Errorf("the other commit: %d %s", r.Status, r.Body)
 			}
