@@ -59,8 +59,15 @@ func (s *Session) Snapshot() *Snapshot {
 // Repository returns the repository the session reads from.
 func (s *Session) Repository() *Repository { return s.repo }
 
-// Node returns the array or group at path ("/", "/a/b" or "a/b").
-func (s *Session) Node(path string) (*Node, error) { return s.node(path) }
+// Node returns the array or group at path ("/", "/a/b" or "a/b"). The session
+// may share the slices that the node holds: treat them as read-only.
+func (s *Session) Node(path string) (*Node, error) {
+	n, err := s.node(path)
+	if err != nil {
+		return nil, err
+	}
+	return n.clone(), nil
+}
 
 // Nodes returns all arrays and groups, sorted by path. Nodes may share the
 // slices they hold (see Snapshot.Nodes): treat them as read-only.
@@ -78,7 +85,7 @@ func (s *Session) arrayNode(path string) (*Node, error) {
 
 // arrayNodeLocked is arrayNode, for callers holding s.mu, with path normalized.
 func (s *Session) arrayNodeLocked(path string) (*Node, error) {
-	n, err := s.nodeLocked(path)
+	n, err := s.chunkNodeLocked(path)
 	if err != nil {
 		return nil, err
 	}
