@@ -117,6 +117,9 @@ and either can append to a repository the other wrote.
 
 - **Spec versions 1, 2 and 2.1**, including repositories migrated from v1 to
   v2, manifest splitting, expired repositories, and the v1 `refs/` layout.
+  icechunk-python 0.2.0 to 1.1.2 stored nodes in an order in which upstream
+  does not find all of those with names such as `a-b` or `t.2m`. This library
+  finds them.
 - **Inline, native and virtual chunks.** This includes dictionary-compressed
   virtual chunk locations, and ETag / last-modified checksums enforced as
   conditional reads.
@@ -187,7 +190,8 @@ and either can append to a repository the other wrote.
   they decode to as well.
 - **An HTTP service** (`serve`): JSON API plus a read-only Zarr store, so
   zarr-python, zarrita.js and similar clients can read a repository through a
-  Worker, and optional token-protected endpoints that create and write arrays.
+  Worker, and optional token-protected endpoints that create and write arrays
+  (a write without the token is answered before its body is read).
   The summary reads a spec v2 repository's repo info file once, and `HEAD`
   on a Zarr key answers from the snapshot and manifests without fetching
   the chunk (a virtual chunk's source is checked with a one-byte read, so

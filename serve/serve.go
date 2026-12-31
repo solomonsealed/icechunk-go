@@ -61,7 +61,16 @@ type Request struct {
 	Header map[string]string
 	// Body is the request body (write endpoints only).
 	Body []byte
+	// ReadBody, if set, is called for the body in place of Body, and only
+	// once the service has found the token of a write right: anyone can send
+	// a large body. An error that wraps ErrBodyTooLarge is answered with 413,
+	// any other with 400.
+	ReadBody func(ctx context.Context) ([]byte, error)
 }
+
+// ErrBodyTooLarge is what Request.ReadBody returns for a body larger than
+// the server takes.
+var ErrBodyTooLarge = errors.New("the request body is too large")
 
 // Response is an HTTP response.
 type Response struct {

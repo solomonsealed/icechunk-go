@@ -1,7 +1,12 @@
 package icechunk_test
 
 import (
+	"cmp"
 	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"math/rand/v2"
 	"slices"
 	"strings"
 	"testing"
@@ -158,4 +163,189 @@ func dirNames(keys []string, p string) []string {
 	}
 	slices.Sort(out)
 	return out
+}
+
+// ListDir, ListPrefix, WalkKeys and DeleteNode look at the nodes below a path
+// only. On random hierarchies they find what a look at every node finds, also
+// for siblings that sort between a node and what is below it ("a-b" comes
+// before "a/b"), nodes without a parent, names that look like chunk keys, and
+// what a session has created and deleted without a commit.
+func TestListingsOfHierarchies(t *testing.T) {
+	ctx := context.Background()
+	names := []string{"a", "a-b", "a.b", "a b", "ab", "a0", "b", "c", "0", "é"}
+	for seed := range uint64(30) {
+		rnd := rand.New(rand.NewPCG(seed, 122))
+		repo, err := icechunk.Create(ctx, storage.NewMemory(nil), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		nodes := map[string]bool{} // the path of each node, and whether it is an array
+		path := func() string {
+			p := ""
+			for range rnd.IntN(4) {
+				p += "/" + names[rnd.IntN(len(names))]
+			}
+			return cmp.Or(p, "/")
+		}
+		under := func(p, dir string) bool { return p == dir || strings.HasPrefix(p, strings.TrimSuffix(dir, "/")+"/") }
+		change := func(s *icechunk.Session, creations, deletions int) {
+			for range creations {
+				p, array := path(), rnd.IntN(3) == 0
+				if _, taken := nodes[p]; taken {
+					continue
+				}
+				doc := []byte(`{"zarr_format":3,"node_type":"group"}`)
+				if array {
+					doc = int32Array([]uint64{4}, []uint64{2})
+				}
+				if err := s.SetMetadata(ctx, p, doc); err != nil {
+					t.Fatal(err)
+				}
+				if array {
+					if err := s.SetChunk(ctx, p, []uint32{1}, int32Bytes(3, 4)); err != nil {
+						t.Fatal(err)
+					}
+				}
+				nodes[p] = array
+			}
+			for range deletions {
+				p := path()
+				if err := s.DeleteNode(ctx, p); err != nil {
+					t.Fatal(err)
+				}
+				if _, there := nodes[p]; there {
+					maps.DeleteFunc(nodes, func(q string, _ bool) bool { return under(q, p) })
+				}
+			}
+		}
+		check := func(when string, s *icechunk.Session) {
+			t.Helper()
+			keys := map[string][]string{} // of each node
+			var all []string
+			for p, array := range nodes {
+				base := strings.TrimPrefix(p+"/", "/")
+				if p == "/" {
+					base = ""
+				}
+				keys[p] = []string{base + "zarr.json"}
+				if array {
+					keys[p] = append(keys[p], base+"c/1")
+				}
+				all = append(all, keys[p]...)
+			}
+			slices.Sort(all)
+			for _, p := range slices.Concat(slices.Collect(maps.Keys(nodes)), []string{"/", path(), path()}) {
+				var tree []string
+				children := []string{"zarr.json"}
+				for q := range nodes {
+					if under(q, p) {
+						tree = append(tree, keys[q]...)
+					}
+					if dir, name := q[:strings.LastIndex(q, "/")+1], q[strings.LastIndex(q, "/")+1:]; name != "" && dir == strings.TrimSuffix(p, "/")+"/" {
+						children = append(children, name)
+					}
+				}
+				slices.Sort(tree)
+				slices.Sort(children)
+				array, there := nodes[p]
+				if got, err := s.Store().ListPrefix(ctx, p); there && err != nil || !there && p != "/" && !errors.Is(err, icechunk.ErrNodeNotFound) || err == nil && !slices.Equal(got, tree) {
+					t.Errorf("seed %d, %s: ListPrefix(%q) = %q, %v; want %q", seed, when, p, got, err, tree)
+				}
+				if array {
+					children = []string{"c", "zarr.json"}
+				}
+				if got, err := s.Store().ListDir(ctx, p); there && (err != nil || !slices.Equal(got, children)) {
+					t.Errorf("seed %d, %s: ListDir(%q) = %q, %v; want %q", seed, when, p, got, err, children)
+				}
+			}
+			for _, k := range slices.Concat(all, []string{"/a", "a//b", "a/./b", "c/1/c"}) {
+				for i := range len(k) + 1 {
+					want := slices.DeleteFunc(slices.Clone(all), func(key string) bool { return !strings.HasPrefix(key, k[:i]) })
+					if got := walk(t, s.Store(), k[:i]); !slices.Equal(got, want) {
+						t.Errorf("seed %d, %s: WalkKeys(%q) = %q, want %q", seed, when, k[:i], got, want)
+					}
+				}
+			}
+		}
+		for commit := range 3 {
+			s, err := repo.WritableSession(ctx, "main")
+			if err != nil {
+				t.Fatal(err)
+			}
+			change(s, 15, 3*commit)
+			check("before a commit", s)
+			if _, err := s.Commit(ctx, "nodes", &icechunk.CommitOptions{AllowEmpty: true}); err != nil {
+				t.Fatal(err)
+			}
+			check("after a commit", s)
+		}
+	}
+}
+
+// Listing or deleting a group or an array costs the same however many other
+// nodes there are. It decoded every node of the snapshot (#122), so that a walk
+// of a hierarchy took time in proportion to the square of its size.
+func TestListingCost(t *testing.T) {
+	ctx := context.Background()
+	costs := func(groups int) map[string]float64 {
+		repo, err := icechunk.Create(ctx, storage.NewMemory(nil), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = repo.Transaction(ctx, "main", "hierarchy", func(s *icechunk.Session) error {
+			for g := range groups {
+				if err := s.CreateGroup(ctx, fmt.Sprintf("/g%03d", g), nil); err != nil {
+					return err
+				}
+				for a := range 10 {
+					if err := s.SetMetadata(ctx, fmt.Sprintf("/g%03d/a%d", g, a), int32Array([]uint64{4}, []uint64{2})); err != nil {
+						return err
+					}
+				}
+			}
+			return nil
+		}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s, err := repo.WritableSession(ctx, "main")
+		if err != nil {
+			t.Fatal(err)
+		}
+		st := s.Store()
+		if err := s.CreateGroup(ctx, "/g005/new", nil); err != nil {
+			t.Fatal(err)
+		}
+		costs := map[string]float64{}
+		for name, list := range map[string]func() (int, error){
+			"ListDir of a group":    func() (int, error) { names, err := st.ListDir(ctx, "g005"); return len(names), err },
+			"ListPrefix of a group": func() (int, error) { keys, err := st.ListPrefix(ctx, "g005"); return len(keys), err },
+			"WalkKeys of a group": func() (n int, err error) {
+				for _, err := range st.WalkKeys(ctx, "g005/") {
+					if err != nil {
+						return n, err
+					}
+					n++
+				}
+				return n, nil
+			},
+			"DeleteNode of nothing": func() (int, error) { return 12, s.DeleteNode(ctx, "/g005/none") },
+			"DeleteNode of an array and creating it": func() (int, error) {
+				return 12, errors.Join(s.DeleteNode(ctx, "/g005/a3"), s.SetMetadata(ctx, "/g005/a3", int32Array([]uint64{4}, []uint64{2})))
+			},
+		} {
+			costs[name] = testing.AllocsPerRun(5, func() {
+				if n, err := list(); err != nil || n != 12 {
+					t.Errorf("%s: %d, %v", name, n, err)
+				}
+			})
+		}
+		return costs
+	}
+	few, many := costs(10), costs(100)
+	for name := range few {
+		if many[name] > few[name]+20 {
+			t.Errorf("%s makes %.0f allocations among 110 nodes, and %.0f among 1,100", name, few[name], many[name])
+		}
+	}
 }

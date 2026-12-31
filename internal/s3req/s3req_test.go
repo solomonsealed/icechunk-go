@@ -39,6 +39,11 @@ func TestTargets(t *testing.T) {
 		{Config{Bucket: "b", Region: "eu-west-1", Anonymous: true}, "snapshots/X", "https://b.s3.eu-west-1.amazonaws.com/snapshots/X"},
 		{Config{Bucket: "b", Prefix: "repos/r1/", Anonymous: true}, "repo", "https://b.s3.us-east-1.amazonaws.com/repos/r1/repo"},
 		{Config{Bucket: "b", ForcePathStyle: true, Anonymous: true}, "repo", "https://s3.us-east-1.amazonaws.com/b/repo"},
+		// No certificate of S3 covers a host with this bucket's name.
+		{Config{Bucket: "us-west-2.opendata.source.coop", Region: "us-west-2", Anonymous: true}, "repo", "https://s3.us-west-2.amazonaws.com/us-west-2.opendata.source.coop/repo"},
+		// The host's first label is the bucket, unless ForcePathStyle says that it only looks so.
+		{Config{Bucket: "minio", Endpoint: "https://minio.example.com", Anonymous: true}, "repo", "https://minio.example.com/repo"},
+		{Config{Bucket: "minio", Endpoint: "https://minio.example.com", ForcePathStyle: true, Anonymous: true}, "repo", "https://minio.example.com/minio/repo"},
 		{Config{Bucket: "b", Endpoint: "https://acct.r2.cloudflarestorage.com", Anonymous: true}, "refs/tag.it works!/ref.json", "https://acct.r2.cloudflarestorage.com/b/refs/tag.it%20works%21/ref.json"},
 		{Config{Bucket: "b", Endpoint: "http://localhost:9000/", Anonymous: true}, "repo", "http://localhost:9000/b/repo"},
 		{Config{Bucket: "b", Prefix: "/", Anonymous: true}, "snapshots/X", "https://b.s3.us-east-1.amazonaws.com//snapshots/X"},
