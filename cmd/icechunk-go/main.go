@@ -24,6 +24,7 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -31,6 +32,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"reflect"
 	"sort"
 	"strings"
 
@@ -344,14 +346,16 @@ func read(ctx context.Context, w io.Writer, s *icechunk.Session, path, sel strin
 
 // printNested prints values with one line per innermost row.
 func printNested(w io.Writer, vals any, shape []uint64) {
-	b, _ := json.Marshal(vals)
-	var flat []any
-	if json.Unmarshal(b, &flat) != nil {
-		fmt.Fprintln(w, vals)
-		return
+	if raw, ok := vals.([][]byte); ok { // in base64, as with -json
+		text := make([]string, len(raw))
+		for i, b := range raw {
+			text[i] = base64.StdEncoding.EncodeToString(b)
+		}
+		vals = text
 	}
+	flat := reflect.ValueOf(vals)
 	if len(shape) == 0 {
-		fmt.Fprintln(w, flat[0])
+		fmt.Fprintln(w, flat.Index(0))
 		return
 	}
 	row := int(shape[len(shape)-1])
@@ -359,8 +363,8 @@ func printNested(w io.Writer, vals any, shape []uint64) {
 		fmt.Fprintln(w, "[]")
 		return
 	}
-	for i := 0; i < len(flat); i += row {
-		fmt.Fprintln(w, flat[i:min(i+row, len(flat))])
+	for i := 0; i < flat.Len(); i += row {
+		fmt.Fprintln(w, flat.Slice(i, i+row))
 	}
 }
 
