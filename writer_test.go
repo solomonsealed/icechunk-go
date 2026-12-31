@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -1056,6 +1057,69 @@ func TestRebaseReadsPrunedTxLogs(t *testing.T) {
 	}
 	if err := try(); !errors.Is(err, icechunk.ErrConflict) {
 		t.Errorf("rebase with a missing pruned log: %v", err)
+	}
+}
+
+// failingStore is memory storage whose reads of the keys below prefix fail with
+// err.
+type failingStore struct {
+	*storage.Memory
+	prefix string
+	err    error
+}
+
+func (s *failingStore) Get(ctx context.Context, key string, opts *storage.GetOptions) ([]byte, error) {
+	if s.err != nil && strings.HasPrefix(key, s.prefix) {
+		return nil, s.err
+	}
+	return s.Memory.Get(ctx, key, opts)
+}
+
+// A rebase that cannot read a transaction log is not a conflict: it returns the
+// storage's error, and the session can be committed again (#138). A log that
+// does not exist is one, because no later attempt can check the commits.
+func TestRebaseWithoutTxLog(t *testing.T) {
+	ctx := context.Background()
+	for _, c := range []struct {
+		err      error
+		conflict bool
+	}{
+		{errors.New("connection reset by peer"), false},
+		{context.Canceled, false},
+		{storage.ErrThrottled, false},
+		{fmt.Errorf("no such key: %w", storage.ErrNotFound), true},
+	} {
+		st := &failingStore{Memory: storage.NewMemory(nil), prefix: "transactions/"}
+		repo, err := icechunk.Create(ctx, st, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		session := func(group string) *icechunk.Session {
+			s, err := repo.WritableSession(ctx, "main")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := s.CreateGroup(ctx, group, nil); err != nil {
+				t.Fatal(err)
+			}
+			return s
+		}
+		if _, err := session("/").Commit(ctx, "root", nil); err != nil {
+			t.Fatal(err)
+		}
+		first, second := session("/first"), session("/second")
+		if _, err := first.Commit(ctx, "first", nil); err != nil {
+			t.Fatal(err)
+		}
+		rebase := &icechunk.CommitOptions{Rebase: true}
+		st.err = c.err
+		if _, err := second.Commit(ctx, "second", rebase); errors.Is(err, icechunk.ErrConflict) != c.conflict || !c.conflict && !errors.Is(err, c.err) {
+			t.Errorf("reading the log fails with %q, and the commit with %v", c.err, err)
+		}
+		st.err = nil
+		if _, err := second.Commit(ctx, "second", rebase); err != nil {
+			t.Errorf("committing again after %q: %v", c.err, err)
+		}
 	}
 }
 
