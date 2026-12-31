@@ -123,10 +123,9 @@ func main() {
 	case "info":
 		info(ctx, os.Stdout, repo)
 	case "log":
-		sess := session(ctx, repo, *ref)
 		i := 0
-		for si, err := range repo.Ancestry(ctx, icechunk.AtSnapshot(sess.SnapshotID())) {
-			check(err)
+		for si, err := range repo.Ancestry(ctx, icechunk.AtRef(*ref)) {
+			checkRef(*ref, err)
 			fmt.Printf("%s  %s  %s\n", si.ID, si.FlushedAt.Format("2006-01-02 15:04:05Z07:00"), si.Message)
 			if len(si.Metadata) > 0 {
 				b, _ := json.Marshal(si.Metadata)
@@ -231,22 +230,17 @@ func check(err error) {
 	}
 }
 
-func session(ctx context.Context, repo *icechunk.Repository, ref string) *icechunk.Session {
-	for _, v := range []icechunk.Version{icechunk.AtBranch(ref), icechunk.AtTag(ref)} {
-		s, err := repo.ReadonlySession(ctx, v)
-		if err == nil {
-			return s
-		}
-		if !errors.Is(err, icechunk.ErrRefNotFound) {
-			check(err)
-		}
+// checkRef is check for an error of reading ref, a branch, tag or snapshot id.
+func checkRef(ref string, err error) {
+	if errors.Is(err, icechunk.ErrRefNotFound) {
+		err = fmt.Errorf("%q is not a branch, tag or snapshot id", ref)
 	}
-	id, err := icechunk.ParseSnapshotID(ref)
-	if err != nil {
-		check(fmt.Errorf("%q is not a branch, tag or snapshot id", ref))
-	}
-	s, err := repo.ReadonlySession(ctx, icechunk.AtSnapshot(id))
 	check(err)
+}
+
+func session(ctx context.Context, repo *icechunk.Repository, ref string) *icechunk.Session {
+	s, err := repo.ReadonlySession(ctx, icechunk.AtRef(ref))
+	checkRef(ref, err)
 	return s
 }
 

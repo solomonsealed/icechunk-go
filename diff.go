@@ -190,26 +190,7 @@ func (r *Repository) diffLogs(ctx context.Context, from, to Version) (fromID, to
 
 // resolve returns the snapshot v selects in the document, as Resolve does.
 func (d *repoDoc) resolve(v Version) (SnapshotID, error) {
-	switch v.kind {
-	case versionSnapshot:
-		if _, ok := d.snapshotIndex(v.id); !ok {
-			return SnapshotID{}, fmt.Errorf("%w: %s", ErrSnapshotNotFound, v.id)
-		}
-		return v.id, nil
-	case versionTag:
-		id, ok := d.tags[v.name]
-		if !ok {
-			return SnapshotID{}, fmt.Errorf("%w: tag %s", ErrRefNotFound, v.name)
-		}
-		return id, nil
-	case versionBranch:
-		id, ok := d.branches[v.name]
-		if !ok {
-			return SnapshotID{}, fmt.Errorf("%w: branch %s", ErrRefNotFound, v.name)
-		}
-		return id, nil
-	}
-	return SnapshotID{}, fmt.Errorf("icechunk: empty version")
+	return v.resolveIn(d.branches, d.tags, func(id SnapshotID) bool { _, ok := d.snapshotIndex(id); return ok })
 }
 
 // diffBuilder gathers the node ids and chunks of transaction logs, as
