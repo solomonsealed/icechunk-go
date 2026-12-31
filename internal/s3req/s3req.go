@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"encoding/xml"
 	"fmt"
+	"io"
 	"math"
 	"net/url"
 	"slices"
@@ -29,6 +30,9 @@ type Request struct {
 	Method string
 	URL    string
 	Header map[string]string
+	// Range is the range of the object that a GET asks for, if any. ReadBody
+	// needs it for the answer.
+	Range *storage.ByteRange
 }
 
 // httpTimeFormat is net/http.TimeFormat, copied to avoid linking net/http.
@@ -110,12 +114,24 @@ func Get(c *Config, key string, opts *storage.GetOptions, now time.Time) (Reques
 	if err != nil {
 		return Request{}, err
 	}
-	header, err := GetHeaders(opts)
+	r, err := GetURL(base+path, opts)
 	if err != nil {
 		return Request{}, fmt.Errorf("s3: GET %s: %w", key, err)
 	}
-	r := Request{Method: "GET", URL: base + path, Header: header}
 	sign(c, &r, host, path, "", now)
+	return r, nil
+}
+
+// GetURL builds an unsigned GET request for the object at url.
+func GetURL(url string, opts *storage.GetOptions) (Request, error) {
+	header, err := GetHeaders(opts)
+	if err != nil {
+		return Request{}, err
+	}
+	r := Request{Method: "GET", URL: url, Header: header}
+	if opts != nil {
+		r.Range = opts.Range
+	}
 	return r, nil
 }
 
@@ -264,18 +280,70 @@ func ParseList(body []byte) (keys []string, next string, truncated bool, err err
 	return keys, res.NextContinuationToken, res.IsTruncated, nil
 }
 
-// SliceRange extracts the requested range from a full-object body, for
-// servers that ignore the Range header and answer 200 with everything.
-func SliceRange(body []byte, opts *storage.GetOptions) ([]byte, error) {
-	if opts == nil || opts.Range == nil {
-		return body, nil
+// maxErrorBody bounds what is read of an answer that holds no object. It is
+// there for the error message.
+const maxErrorBody = 64 << 10
+
+// ReadBody reads the body of the answer to r, which has the given status and
+// Content-Length (-1 if the server does not say). It holds no more than r
+// asks for, whatever the server sends. A server that ignores Range answers
+// 200 with the whole object: what comes before the range is dropped as it
+// comes, and what comes after it is not read.
+func ReadBody(r Request, status int, length int64, body io.Reader) ([]byte, error) {
+	switch {
+	case r.Method == "HEAD":
+		return nil, nil // length is the object's
+	case status != 200 && status != 206:
+		return io.ReadAll(io.LimitReader(body, maxErrorBody))
+	case r.Range == nil:
+		return readUpTo(body, length, math.MaxInt64)
+	case status == 206:
+		return readUpTo(body, length, r.Range.Length)
 	}
-	r := opts.Range
-	// Not r.Offset+r.Length > len(body): the sum may overflow.
-	if r.Offset < 0 || r.Length < 0 || r.Length > int64(len(body))-r.Offset {
-		return nil, fmt.Errorf("range of %d bytes at offset %d outside object of %d bytes", r.Length, r.Offset, len(body))
+	offset, n := r.Range.Offset, r.Range.Length
+	outside := func(size int64) error {
+		return fmt.Errorf("range of %d bytes at offset %d outside object of %d bytes", n, offset, size)
 	}
-	return body[r.Offset : r.Offset+r.Length], nil
+	if length >= 0 && n > length-offset {
+		return nil, outside(length)
+	}
+	if dropped, err := io.CopyN(io.Discard, body, offset); err == io.EOF {
+		return nil, outside(dropped)
+	} else if err != nil {
+		return nil, err
+	}
+	data, err := readUpTo(io.LimitReader(body, n), n, n)
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) < n {
+		return nil, outside(offset + int64(len(data)))
+	}
+	return data, nil
+}
+
+// readUpTo reads r to its end, which should come after size bytes (-1 if
+// that is not known), and fails if there are more than most.
+func readUpTo(r io.Reader, size, most int64) (data []byte, err error) {
+	if most < math.MaxInt64 {
+		r = io.LimitReader(r, most+1)
+	}
+	switch {
+	case size > most: // no need to read it
+	case 0 <= size && size <= 64<<20: // not much memory if it is wrong
+		buf := bytes.NewBuffer(make([]byte, 0, size+bytes.MinRead)) // with room to find the end
+		_, err = buf.ReadFrom(r)
+		data = buf.Bytes()
+	default:
+		data, err = io.ReadAll(r)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if size > most || int64(len(data)) > most {
+		return nil, fmt.Errorf("the server sent more than the %d bytes asked for", most)
+	}
+	return data, nil
 }
 
 // Throttled reports whether a response status asks for the request to be
@@ -318,10 +386,11 @@ func MarkThrottled(err error, status int) error {
 	return fmt.Errorf("%w (%w)", err, storage.ErrThrottled)
 }
 
-// CheckStatus maps an HTTP response to the object bytes or a storage error.
-// notFound lists extra statuses meaning "missing" (S3 answers 403 for
-// missing keys when the caller may not list the bucket).
-func CheckStatus(key string, status int, body []byte, opts *storage.GetOptions, notFound []int) ([]byte, error) {
+// CheckStatus maps an HTTP response, whose body ReadBody has read, to the
+// object bytes or a storage error. notFound lists extra statuses meaning
+// "missing" (S3 answers 403 for missing keys when the caller may not list
+// the bucket).
+func CheckStatus(key string, status int, body []byte, notFound []int) ([]byte, error) {
 	isNotFound := status == 404
 	for _, s := range notFound {
 		isNotFound = isNotFound || status == s
@@ -331,10 +400,8 @@ func CheckStatus(key string, status int, body []byte, opts *storage.GetOptions, 
 		return nil, fmt.Errorf("%w: %s", storage.ErrNotFound, key)
 	case status == 412:
 		return nil, fmt.Errorf("%w: %s", storage.ErrPreconditionFailed, key)
-	case status == 206:
+	case status == 200 || status == 206:
 		return body, nil
-	case status == 200:
-		return SliceRange(body, opts)
 	}
 	msg := strings.TrimSpace(string(body))
 	if len(msg) > 300 {
