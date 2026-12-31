@@ -630,6 +630,13 @@ func (s *Session) commit(ctx context.Context, message string, opts *CommitOption
 		if err != nil {
 			return SnapshotID{}, err
 		}
+		// The next reads and commits need what this one wrote. A manifest is
+		// decoded when one asks for it, as if it had been fetched. It is not
+		// kept earlier: a commit that fails, or rebases, must not push what
+		// others read out of the cache.
+		for _, m := range plan.manifests {
+			s.repo.cache.Add(cacheKey{kind: 'f', id: m.id}, m.data, int64(cap(m.data)))
+		}
 		s.repo.cache.Get(ctx, cacheKey{kind: 's', id: plan.id}, func() (any, int64, error) {
 			return plan.parsed, int64(len(plan.parsed.buf)), nil
 		})

@@ -389,9 +389,10 @@ a 100 × 100 chunk grid one at a time writes 1.05 GB of manifests unsplit
 a time.
 
 `Repository` is safe for concurrent use and meant to be long-lived. It caches
-decoded snapshots and manifests (256 MiB by default). Manifests are searched
-in place in their flatbuffer, never expanded into per-ref Go structs, which
-avoids the memory blowup that per-ref objects cause on large manifests.
+decoded snapshots and manifests (256 MiB by default), also those that it wrote
+in commits. Manifests are searched in place in their flatbuffer, never expanded
+into per-ref Go structs, which avoids the memory blowup that per-ref objects
+cause on large manifests.
 
 ## Cloudflare Workers
 

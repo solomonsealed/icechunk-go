@@ -181,3 +181,34 @@ func TestCacheKeepsOneLargeValue(t *testing.T) {
 		clear(loads)
 	}
 }
+
+// Add makes room as a load does, and Take gives it back.
+func TestCacheAddTake(t *testing.T) {
+	c := New[string](10)
+	get := func(key string) any {
+		v, _ := c.Get(context.Background(), key, func() (any, int64, error) { return nil, 0, errors.New("not there") })
+		return v
+	}
+	c.Add("a", 1, 4)
+	c.Add("b", 2, 4)
+	c.Add("a", 3, 4) // is there already
+	c.Add("large", 4, 11)
+	if get("a") != 1 || get("b") != 2 || get("large") != nil || c.used != 8 {
+		t.Errorf("a %v, b %v and large %v take %d bytes; want 1, 2 and nothing, 8 bytes", get("a"), get("b"), get("large"), c.used)
+	}
+	get("a")
+	c.Add("c", 5, 6) // in place of b, which was used longest ago
+	if get("a") != 1 || get("b") != nil || get("c") != 5 || c.used != 10 {
+		t.Errorf("a %v, b %v and c %v take %d bytes; want 1, nothing and 5, 10 bytes", get("a"), get("b"), get("c"), c.used)
+	}
+	if v, ok := c.Take("c"); v != 5 || !ok || c.used != 4 {
+		t.Errorf("Take(c) = %v, %v, and leaves %d bytes", v, ok, c.used)
+	}
+	if v, ok := c.Take("c"); v != nil || ok || get("c") != nil {
+		t.Errorf("Take(c) again = %v, %v", v, ok)
+	}
+	c.Add("c", 6, 1)
+	if get("c") != 6 {
+		t.Errorf("c is %v after Take and Add", get("c"))
+	}
+}

@@ -53,7 +53,8 @@ type Options struct {
 	VirtualChunkContainers map[string]storage.Storage
 
 	// CacheBytes bounds the memory used to cache decoded snapshots and
-	// manifests, and the nodes of the arrays whose chunks are read or written.
+	// manifests, the manifest files that commits wrote, and the nodes of the
+	// arrays whose chunks are read or written.
 	// A single manifest or snapshot that is larger is kept too, until something
 	// else is loaded: every chunk that is read needs its manifest. Zero means
 	// 256 MiB; negative disables caching.
@@ -120,10 +121,10 @@ type Repository struct {
 	refreshes uint64    // calls of Refresh
 }
 
-// cacheKey names a snapshot, a manifest or a node of a snapshot in
-// Repository.cache.
+// cacheKey names a snapshot, a manifest, the file of a manifest that was not
+// decoded yet, or a node of a snapshot in Repository.cache.
 type cacheKey struct {
-	kind byte       // 's' snapshot, 'm' manifest, 'n' node
+	kind byte       // 's' snapshot, 'm' manifest, 'f' its file, 'n' node
 	id   ObjectID12 // of the snapshot or manifest
 	path string     // of the node
 }
@@ -596,11 +597,12 @@ func (r *Repository) node(id SnapshotID, snap *Snapshot, path string) (*Node, er
 	return v.(*Node), nil
 }
 
+// manifest fetches (or returns cached) manifest id.
 func (r *Repository) manifest(ctx context.Context, id ManifestID) (*Manifest, error) {
 	v, err := r.cache.Get(ctx, cacheKey{kind: 'm', id: id}, func() (any, int64, error) {
-		raw, err := r.storage.Get(r.req(ctx), manifestsPrefix+id.String(), nil)
+		raw, err := r.manifestFile(ctx, id)
 		if err != nil {
-			return nil, 0, fmt.Errorf("icechunk: reading manifest %s: %w", id, err)
+			return nil, 0, err
 		}
 		m, err := parseManifest(raw, r.opts.MaxMetadataSize)
 		if err != nil {
@@ -612,6 +614,19 @@ func (r *Repository) manifest(ctx context.Context, id ManifestID) (*Manifest, er
 		return nil, err
 	}
 	return v.(*Manifest), nil
+}
+
+// manifestFile returns the file of manifest id. The commit that wrote it may
+// have left it in the cache.
+func (r *Repository) manifestFile(ctx context.Context, id ManifestID) ([]byte, error) {
+	if file, ok := r.cache.Take(cacheKey{kind: 'f', id: id}); ok {
+		return file.([]byte), nil
+	}
+	file, err := r.storage.Get(r.req(ctx), manifestsPrefix+id.String(), nil)
+	if err != nil {
+		return nil, fmt.Errorf("icechunk: reading manifest %s: %w", id, err)
+	}
+	return file, nil
 }
 
 // Ancestry yields the snapshot selected by v and then each of its ancestors,

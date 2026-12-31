@@ -114,25 +114,58 @@ func (c *Cache[K]) tryGet(ctx context.Context, key K, load func() (any, int64, e
 
 	c.mu.Lock()
 	delete(c.inflight, ik)
-	_, cached := c.entries[key] // another scope may have stored it meanwhile
 	switch {
-	case err != nil || cached || c.budget <= 0:
+	case err != nil || c.budget <= 0:
 	case size > c.budget:
 		c.large = &entry[K]{key: key, val: val, size: size}
 	default:
-		c.entries[key] = c.order.PushFront(&entry[K]{key: key, val: val, size: size})
-		c.used += size
-		for c.used > c.budget {
-			last := c.order.Back()
-			e := last.Value.(*entry[K])
-			c.order.Remove(last)
-			delete(c.entries, e.key)
-			c.used -= e.size
-		}
+		c.add(key, val, size)
 	}
 	c.mu.Unlock()
 	close(fl.done)
 	return val, err, false
+}
+
+// Add stores a value that the caller has without loading it, if it is not
+// larger than the budget.
+func (c *Cache[K]) Add(key K, val any, size int64) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if size <= c.budget {
+		c.add(key, val, size)
+	}
+}
+
+// Take removes the value for key from the cache and returns it. ok is false if
+// there is none.
+func (c *Cache[K]) Take(key K) (val any, ok bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	el, ok := c.entries[key]
+	if !ok {
+		return nil, false
+	}
+	return c.remove(el).val, true
+}
+
+// add stores a value, and drops those used longest ago to make room for it. It
+// keeps one that is there already: another scope may have loaded it meanwhile.
+func (c *Cache[K]) add(key K, val any, size int64) {
+	if _, cached := c.entries[key]; cached {
+		return
+	}
+	c.entries[key] = c.order.PushFront(&entry[K]{key: key, val: val, size: size})
+	c.used += size
+	for c.used > c.budget {
+		c.remove(c.order.Back())
+	}
+}
+
+func (c *Cache[K]) remove(el *list.Element) *entry[K] {
+	e := c.order.Remove(el).(*entry[K])
+	delete(c.entries, e.key)
+	c.used -= e.size
+	return e
 }
 
 // ended reports whether a context is over. Its deadline counts from the moment
