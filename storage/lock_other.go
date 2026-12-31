@@ -17,7 +17,7 @@ func lockFile(path string) (func(), error) {
 	const staleLock = 30 * time.Second
 	deadline := time.Now().Add(2 * staleLock)
 	for {
-		f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+		f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o666)
 		if err == nil {
 			f.Close()
 			return func() { os.Remove(path) }, nil

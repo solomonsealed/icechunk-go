@@ -10,7 +10,7 @@ import (
 // lockFile takes an exclusive advisory lock that the OS releases if the
 // process dies, so a crashed writer cannot leave the repository locked.
 func lockFile(path string) (func(), error) {
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o644)
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o666)
 	if err != nil {
 		return nil, err
 	}
