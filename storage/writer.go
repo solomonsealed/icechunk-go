@@ -10,8 +10,10 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -192,7 +194,7 @@ func (l *Local) Put(ctx context.Context, key string, data []byte, opts *PutOptio
 	if err != nil {
 		return "", err
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o777); err != nil {
+	if err := l.mkdir(filepath.Dir(path)); err != nil {
 		return "", err
 	}
 	conditional := opts != nil && (opts.IfMatch != "" || opts.IfNotExists)
@@ -221,7 +223,11 @@ func (l *Local) Put(ctx context.Context, key string, data []byte, opts *PutOptio
 	if err != nil {
 		return "", err
 	}
-	if _, err := tmp.Write(data); err != nil {
+	_, err = tmp.Write(data)
+	if err == nil && l.durable {
+		err = syncFile(tmp) // before the rename, or a power cut can leave the name without the data
+	}
+	if err != nil {
 		tmp.Close()
 		os.Remove(tmp.Name())
 		return "", err
@@ -234,8 +240,58 @@ func (l *Local) Put(ctx context.Context, key string, data []byte, opts *PutOptio
 		os.Remove(tmp.Name())
 		return "", err
 	}
+	if l.durable {
+		if err := syncDir(filepath.Dir(path)); err != nil {
+			return "", err
+		}
+	}
 	return contentVersion(data), nil
 }
+
+// mkdir makes dir and the directories above it. If l is durable, their names are
+// on the disk when it returns, whichever call made them.
+func (l *Local) mkdir(dir string) error {
+	if !l.durable {
+		return os.MkdirAll(dir, 0o777)
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for d := dir; d != filepath.Dir(d); d = filepath.Dir(d) {
+		if _, err := os.Stat(d); !errors.Is(err, fs.ErrNotExist) {
+			break
+		}
+		l.newDirs = append(l.newDirs, d)
+	}
+	if err := os.MkdirAll(dir, 0o777); err != nil {
+		return err
+	}
+	for ; len(l.newDirs) > 0; l.newDirs = l.newDirs[1:] {
+		if err := syncDir(filepath.Dir(l.newDirs[0])); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// syncDir writes the names in a directory to the disk, where the system can.
+func syncDir(dir string) error {
+	if runtime.GOOS == "windows" {
+		return nil
+	}
+	f, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	err = syncFile(f)
+	if errors.Is(err, syscall.EINVAL) || errors.Is(err, errors.ErrUnsupported) {
+		err = nil // as some network and FUSE file systems answer
+	}
+	return errors.Join(err, f.Close())
+}
+
+// syncFile writes an open file, or the names in an open directory, to the disk.
+// Tests replace it.
+var syncFile = (*os.File).Sync
 
 // Delete implements Writer.
 func (l *Local) Delete(ctx context.Context, key string) error {
