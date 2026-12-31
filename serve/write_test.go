@@ -154,6 +154,82 @@ func TestWriteStatus(t *testing.T) {
 	}
 }
 
+// PUT /array stores the integers it is sent, or refuses them and commits
+// nothing. It kept the low bits of one that the array's type cannot hold (#114).
+// zarr-python 3.4.1 raises OverflowError for these.
+func TestPutIntegers(t *testing.T) {
+	ctx := context.Background()
+	repo, err := icechunk.Create(ctx, storage.NewMemory(nil), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &Service{Repo: repo, WriteToken: "secret"}
+	for _, c := range []struct{ dataType, limits, below, above string }{
+		{"int8", "-128,127", "-129", "128"},
+		{"int16", "-32768,32767", "-32769", "32768"},
+		{"int32", "-2147483648,2147483647", "-2147483649", "2147483648"},
+		{"int64", "-9223372036854775808,9223372036854775807", "-9223372036854775809", "9223372036854775808"},
+		{"uint8", "0,255", "-1", "256"},
+		{"uint16", "0,65535", "-1", "65536"},
+		{"uint32", "0,4294967295", "-1", "4294967296"},
+		{"uint64", "0,18446744073709551615", "-1", "18446744073709551616"},
+	} {
+		spec := `{"shape":[2],"chunk_shape":[2],"data_type":"` + c.dataType + `","fill_value":0}`
+		if r := do(t, s, "POST", "/arrays/"+c.dataType, "secret", spec); r.Status != 201 {
+			t.Fatalf("create %s: %d %s", c.dataType, r.Status, r.Body)
+		}
+		target := "/array/" + c.dataType
+		if r := do(t, s, "PUT", target, "secret", `{"shape":[2],"data":[`+c.limits+`]}`); r.Status != 201 {
+			t.Errorf("PUT of %s to %s: %d %s", c.limits, c.dataType, r.Status, r.Body)
+		}
+		tip, err := repo.LookupBranch(ctx, "main")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, v := range []string{c.below, c.above, `"` + c.above + `"`, "1.5"} {
+			r := do(t, s, "PUT", target, "secret", `{"shape":[2],"data":[1,`+v+`]}`)
+			if r.Status != 400 || !strings.Contains(string(r.Body), strings.Trim(v, `"`)) {
+				t.Errorf("PUT of %s to %s: %d %s", v, c.dataType, r.Status, r.Body)
+			}
+		}
+		if now, err := repo.LookupBranch(ctx, "main"); err != nil || now != tip {
+			t.Errorf("%s: a refused PUT moved main from %v to %v, %v", c.dataType, tip, now, err)
+		}
+		want := `{"shape":[2],"dtype":"` + c.dataType + `","data":[` + c.limits + `]}`
+		if r := get(t, s, target, nil); string(r.Body) != want {
+			t.Errorf("read back %s, want %s", r.Body, want)
+		}
+	}
+}
+
+// PUT /array takes times as GET /array answers them, NaT included, whose count
+// is the smallest int64.
+func TestPutNaT(t *testing.T) {
+	ctx := context.Background()
+	repo, err := icechunk.Create(ctx, storage.NewMemory(nil), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err := repo.WritableSession(ctx, "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := icezarr.CreateArray(ctx, w, "t", zarr.ArraySpec{Shape: []uint64{2}, ChunkShape: []uint64{2}, Type: zarr.Datetime64("s", 1)}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Commit(ctx, "t", nil); err != nil {
+		t.Fatal(err)
+	}
+	s := &Service{Repo: repo, WriteToken: "secret"}
+	const times = `"data":[-9223372036854775808,7]}`
+	if r := do(t, s, "PUT", "/array/t", "secret", `{"shape":[2],`+times); r.Status != 201 {
+		t.Fatalf("write: %d %s", r.Status, r.Body)
+	}
+	if r := get(t, s, "/array/t", nil); !strings.HasSuffix(string(r.Body), times) {
+		t.Errorf("read back %s", r.Body)
+	}
+}
+
 // notUTF8 are elements of a variable_length_bytes array, the first and the
 // last not valid UTF-8, and notUTF8JSON is what GET /array answers for them.
 var notUTF8 = []string{"\xff\xfe\x00A", "", "ok", "é", "\x80"}

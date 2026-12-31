@@ -257,7 +257,11 @@ func ndFromJSON(dt zarr.DataType, shape []uint64, data []any) (*zarr.NDArray, er
 				return nil, fmt.Errorf("invalid integer %v", v)
 			}
 		}
-		nd, err = intsAs(shape, vals, dt.Size)
+		if dt.Kind == zarr.KindInt {
+			nd, err = zarr.FromValues(shape, dt, vals) // checks the range
+		} else {
+			nd, err = zarr.FromSlice(shape, vals)
+		}
 	case dt.Kind == zarr.KindUint:
 		vals := make([]uint64, len(data))
 		for i, v := range data {
@@ -269,7 +273,7 @@ func ndFromJSON(dt zarr.DataType, shape []uint64, data []any) (*zarr.NDArray, er
 				return nil, fmt.Errorf("invalid unsigned integer %v", v)
 			}
 		}
-		nd, err = uintsAs(shape, vals, dt.Size)
+		nd, err = zarr.FromValues(shape, dt, vals)
 	default:
 		return nil, fmt.Errorf("writing %s from JSON is not supported", dt.Name)
 	}
@@ -306,36 +310,4 @@ func fromEach[T any](shape []uint64, dt zarr.DataType, data []any, what string, 
 		vals[i] = x
 	}
 	return zarr.FromValues(shape, dt, vals)
-}
-
-func intsAs(shape []uint64, v []int64, size int) (*zarr.NDArray, error) {
-	switch size {
-	case 1:
-		return zarr.FromSlice(shape, convert[int64, int8](v))
-	case 2:
-		return zarr.FromSlice(shape, convert[int64, int16](v))
-	case 4:
-		return zarr.FromSlice(shape, convert[int64, int32](v))
-	}
-	return zarr.FromSlice(shape, v)
-}
-
-func uintsAs(shape []uint64, v []uint64, size int) (*zarr.NDArray, error) {
-	switch size {
-	case 1:
-		return zarr.FromSlice(shape, convert[uint64, uint8](v))
-	case 2:
-		return zarr.FromSlice(shape, convert[uint64, uint16](v))
-	case 4:
-		return zarr.FromSlice(shape, convert[uint64, uint32](v))
-	}
-	return zarr.FromSlice(shape, v)
-}
-
-func convert[F, T int64 | int8 | int16 | int32 | uint64 | uint8 | uint16 | uint32](in []F) []T {
-	out := make([]T, len(in))
-	for i, v := range in {
-		out[i] = T(v)
-	}
-	return out
 }
