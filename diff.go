@@ -61,7 +61,8 @@ func (d Diff) IsEmpty() bool {
 // Paths are sorted. Every coordinate the commits wrote or deleted is held
 // in memory, but no chunk or manifest is read, and of the snapshots only
 // from and to (spec 1, which has no repo info file, reads those between
-// them too, for their parents).
+// them too, for their parents). Up to Options.Concurrency files are read at a
+// time.
 //
 // As upstream, the logs of the commits that expiration folded into a later
 // one (spec 2.1) are read too, and those of them that are missing are
@@ -72,16 +73,31 @@ func (r *Repository) Diff(ctx context.Context, from, to Version) (Diff, error) {
 	if err != nil {
 		return Diff{}, err
 	}
+	// The logs, and then the two snapshots, whose nodes have the paths.
+	ends := []SnapshotID{fromID, toID}
+	type file struct {
+		log  []byte
+		snap *Snapshot
+	}
+	next, stop := ahead(ctx, len(logs)+len(ends), r.requests(), 0, unknownSize, func(ctx context.Context, i int) (f file, err error) {
+		if i < len(logs) {
+			f.log, err = r.getMetadata(r.req(ctx), "transactions/"+logs[i].id.String())
+		} else {
+			f.snap, err = r.Snapshot(ctx, ends[i-len(logs)])
+		}
+		return f, err
+	})
+	defer stop()
 	b := newDiffBuilder()
 	for _, l := range logs {
-		raw, err := r.getMetadata(r.req(ctx), "transactions/"+l.id.String())
+		f, err := next()
 		if err != nil {
 			if l.pruned && isNotFound(err) {
 				continue
 			}
 			return Diff{}, fmt.Errorf("icechunk: reading transaction log of %s: %w", l.id, err)
 		}
-		tx, err := parseTxLog(raw, r.opts.MaxMetadataSize)
+		tx, err := parseTxLog(f.log, r.opts.MaxMetadataSize)
 		if err != nil {
 			return Diff{}, fmt.Errorf("icechunk: transaction log of %s: %w", l.id, err)
 		}
@@ -89,12 +105,12 @@ func (r *Repository) Diff(ctx context.Context, from, to Version) (Diff, error) {
 	}
 	// As upstream, nodes are named by their path in to, else in from.
 	paths := map[NodeID]string{}
-	for _, id := range []SnapshotID{fromID, toID} {
-		snap, err := r.Snapshot(ctx, id)
+	for range ends {
+		f, err := next()
 		if err != nil {
 			return Diff{}, err
 		}
-		nodes, err := snap.Nodes()
+		nodes, err := f.snap.Nodes()
 		if err != nil {
 			return Diff{}, err
 		}

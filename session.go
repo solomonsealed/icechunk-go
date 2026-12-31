@@ -178,6 +178,15 @@ type ChunkEntry struct {
 
 // ChunkRefs yields every written chunk of the array at path. Each manifest's
 // refs come out in coordinate order.
+//
+// It reads the manifests ahead of the loop, up to Options.Concurrency at a time.
+// It starts with one, and reads one more at a time for each that the loop has
+// finished, so that a loop that stops early has read less than twice the
+// manifests that it needed. The manifests held for the loop, with the one that
+// it is at, have files of at most an eighth of Options.CacheBytes together, or
+// 4 MiB if that is more, unless a single one is larger. In memory a manifest
+// takes 2 to 10 times the size of its file. When the loop ends, for whatever
+// reason, the requests that are still under way are cancelled.
 func (s *Session) ChunkRefs(ctx context.Context, path string) iter.Seq2[ChunkEntry, error] {
 	return s.chunkRefs(ctx, path, nil)
 }
@@ -211,15 +220,23 @@ func (s *Session) chunkRefs(ctx context.Context, path string, lead []uint32) ite
 				isNew = true
 			}
 		}
+		snap := s.snap
 		s.mu.RUnlock()
 		stop := fmt.Errorf("stop")
 		if !isNew {
+			var refs []*ManifestRef
 			for i := range n.Array.Manifests {
-				mr := &n.Array.Manifests[i]
-				if !mr.contains(lead) {
-					continue
+				if mr := &n.Array.Manifests[i]; mr.contains(lead) {
+					refs = append(refs, mr)
 				}
-				m, err := s.repo.manifest(s.repo.reqArray(ctx, n.Path), mr.ID)
+			}
+			next, stopReads := aheadFrom(ctx, len(refs), 1, s.repo.requests(), s.repo.aheadBytes(), func(i int) int64 { return snap.manifestSize(refs[i].ID) },
+				func(ctx context.Context, i int) (*Manifest, error) {
+					return s.repo.manifest(s.repo.reqArray(ctx, n.Path), refs[i].ID)
+				})
+			defer stopReads()
+			for _, mr := range refs {
+				m, err := next()
 				if err != nil {
 					yield(ChunkEntry{}, err)
 					return

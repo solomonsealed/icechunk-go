@@ -250,10 +250,10 @@ func (st *Store) ListPrefix(ctx context.Context, prefix string) ([]string, error
 // keys as it finds them, node by node in path order (a node's zarr.json,
 // then its chunks), without collecting or sorting them, so a caller can
 // stop at any point, by breaking out of the loop or cancelling ctx,
-// having read only the manifests it needed. Arrays, and manifests, that
-// hold no key with the prefix are skipped: "a/c/3/" reads only the
-// manifests of /a that hold chunks in row 3. An error, including ctx's,
-// is yielded last.
+// having read less than twice the manifests it needed (see
+// Session.ChunkRefs). Arrays, and manifests, that hold no key with the
+// prefix are skipped: "a/c/3/" reads only the manifests of /a that hold
+// chunks in row 3. An error, including ctx's, is yielded last.
 func (st *Store) WalkKeys(ctx context.Context, prefix string) iter.Seq2[string, error] {
 	return func(yield func(string, error) bool) {
 		nodes, err := st.s.nodesOfKeys(prefix)
