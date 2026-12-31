@@ -61,6 +61,9 @@ func New[K comparable](budget int64) *Cache[K] {
 	}
 }
 
+// Budget returns the number of bytes given to New.
+func (c *Cache[K]) Budget() int64 { return c.budget }
+
 // Get returns the cached value for key, calling load at most once across
 // concurrent callers when it is missing. load returns the value and its size.
 func (c *Cache[K]) Get(ctx context.Context, key K, load func() (any, int64, error)) (any, error) {

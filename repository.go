@@ -81,7 +81,8 @@ type Options struct {
 
 	// Concurrency bounds parallel chunk reads and writes per call of the
 	// arrays that icezarr.OpenArray and icezarr.CreateArray open without
-	// options of their own. Zero means 16.
+	// options of their own, and the requests that a commit makes at once for
+	// the manifests that it reads and writes. Zero means 16.
 	Concurrency int
 
 	// Attribution labels every request to the object store (sent as the
