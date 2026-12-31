@@ -152,6 +152,7 @@ func TestDecompressLimit(t *testing.T) {
 // Without a limit, frames that do not state their size take no more memory than
 // what they hold, whether their headers allow about as much or far more (#143).
 func TestDecompressUnsized(t *testing.T) {
+	const window = 1 << 20
 	random := make([]byte, 2<<20)
 	rand.New(rand.NewSource(1)).Read(random)
 	text := bytes.Repeat([]byte("s3://bucket/prefix/array/c/0/1/2 "), 100_000)
@@ -160,23 +161,25 @@ func TestDecompressUnsized(t *testing.T) {
 		mixed = append(append(mixed, random[i:min(i+12, len(random))]...), "\x00\x00\x00\x00 12345678"...)
 	}
 	for name, c := range map[string]struct{ data, frame []byte }{
-		"incompressible": {random, streamed(t, random)},
-		"mixed":          {mixed, streamed(t, mixed)},
-		"text":           {text, streamed(t, text)},
-		"small blocks":   {mixed, windowed(t, mixed, 1<<20, 10_000)},
-		"two frames":     {append(text[:len(text):len(text)], mixed...), append(streamed(t, text), streamed(t, mixed)...)},
+		"incompressible": {random, windowed(t, random, window, 0)},
+		"mixed":          {mixed, windowed(t, mixed, window, 0)},
+		"text":           {text, windowed(t, text, window, 0)},
+		"small blocks":   {mixed, windowed(t, mixed, window, 10_000)},
+		"two frames":     {append(text[:len(text):len(text)], mixed...), append(windowed(t, text, window, 0), windowed(t, mixed, window, 0)...)},
 	} {
-		least := uint64(math.MaxUint64) // the decoders allocate their own memory at first
-		for range 5 {
-			var out []byte
-			var err error
-			least = min(least, allocated(func() { out, err = Decompress(c.frame, 0) }))
-			if err != nil || !bytes.Equal(out, c.data) {
-				t.Fatalf("%s: %d bytes, %v; want %d", name, len(out), err, len(c.data))
-			}
+		if _, err := Decompress(c.frame, 0); err != nil { // the shared decoder allocates its own memory
+			t.Fatalf("%s: %v", name, err)
 		}
-		if size := uint64(len(c.data)); least > size+size/4 {
-			t.Errorf("%s: decoding %d bytes allocated %d", name, size, least)
+		var out []byte
+		var err error
+		got := allocated(func() { out, err = Decompress(c.frame, 0) })
+		if err != nil || !bytes.Equal(out, c.data) {
+			t.Fatalf("%s: %d bytes, %v; want %d", name, len(out), err, len(c.data))
+		}
+		// The decoder that counts needs a window and some blocks, if the
+		// garbage collector took the last one.
+		if size := uint64(len(c.data)); got > size+size/4+window+1<<20 {
+			t.Errorf("%s: decoding %d bytes allocated %d", name, size, got)
 		}
 		// Damage is reported as the decoder reports it.
 		d, err := sharedDecoder()
