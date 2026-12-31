@@ -111,17 +111,19 @@ func (s *Store) GetRange(ctx context.Context, key string, off, n int64) ([]byte,
 }
 
 // GetSuffix returns the last n bytes of key's value, or all of it if it
-// is shorter. The size comes from the session, without reading the value:
-// for a chunk, from its manifest reference.
+// is shorter.
 func (s *Store) GetSuffix(ctx context.Context, key string, n int64) ([]byte, error) {
 	if n < 0 {
 		return nil, fmt.Errorf("%w: suffix of %d bytes of %q", store.ErrInvalidRange, n, key)
 	}
-	size, err := s.st.Size(ctx, key)
+	data, err := s.st.GetRange(ctx, key, -n, -1)
+	if _, ok := errors.AsType[*icechunk.RangeError](err); ok {
+		data, err = s.st.Get(ctx, key) // the value has fewer than n bytes
+	}
 	if err != nil {
 		return nil, readErr(err)
 	}
-	return s.GetRange(ctx, key, max(size-n, 0), n)
+	return data[max(int64(len(data))-n, 0):], nil
 }
 
 // Exists reports whether key has a value.

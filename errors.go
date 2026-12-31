@@ -57,15 +57,21 @@ func (e *RangeError) Error() string {
 	return fmt.Sprintf("icechunk: %d bytes at offset %d outside a value of %d bytes", e.Length, e.Offset, e.Size)
 }
 
-// rangeLength checks bounds before adding the offset and length.
-func rangeLength(off, length, size int64) (int64, error) {
+// byteRange returns where a range of a value of size bytes begins, and its
+// length. A negative offset asks for the last -off bytes, whatever length,
+// and a negative length for everything from off.
+func byteRange(off, length, size int64) (int64, int64, error) {
+	if off < 0 {
+		off, length = off+size, -off
+	}
+	// Bounds are checked before off and length are added, which can overflow.
 	if off < 0 || off > size || length > size-off {
-		return 0, &RangeError{Offset: off, Length: length, Size: size}
+		return 0, 0, &RangeError{Offset: off, Length: length, Size: size}
 	}
 	if length < 0 {
-		return size - off, nil
+		length = size - off
 	}
-	return length, nil
+	return off, length, nil
 }
 
 func isNotFound(err error) bool { return errors.Is(err, storage.ErrNotFound) }

@@ -75,7 +75,9 @@ func (st *Store) Get(ctx context.Context, key string) ([]byte, error) {
 }
 
 // GetRange returns length bytes of key's value starting at offset
-// (length < 0 reads to the end).
+// (length < 0 reads to the end), or, for a negative offset, its last -offset
+// bytes, whatever length. Size and a second call could not give the end of a
+// value safely: a commit that rebases in between can bring another value.
 func (st *Store) GetRange(ctx context.Context, key string, offset, length int64) ([]byte, error) {
 	k, node, ref, err := st.find(ctx, key)
 	if err != nil {
@@ -83,7 +85,7 @@ func (st *Store) GetRange(ctx context.Context, key string, offset, length int64)
 	}
 	if k.metadata {
 		md := node.ZarrMetadata
-		length, err := rangeLength(offset, length, int64(len(md)))
+		offset, length, err := byteRange(offset, length, int64(len(md)))
 		if err != nil {
 			return nil, err
 		}
@@ -107,7 +109,7 @@ func (st *Store) find(ctx context.Context, key string) (parsedKey, *Node, *Chunk
 		n, ref, err = st.s.lookupChunk(ctx, k.path, k.coords)
 	}
 	unwritten := err == nil && ref == nil && !k.metadata
-	if unwritten || errors.Is(err, ErrNodeNotFound) || errors.Is(err, ErrNotAnArray) {
+	if unwritten || noArray(err) {
 		err = missingKey(key)
 	}
 	return k, n, ref, err
@@ -127,6 +129,13 @@ func (st *Store) Exists(ctx context.Context, key string) (bool, error) {
 		return false, nil
 	}
 	return err == nil, err
+}
+
+// noArray reports whether err means that an array which a listing found
+// has gone since, with its chunks: the session may have deleted it, or
+// committed onto a commit that did.
+func noArray(err error) bool {
+	return errors.Is(err, ErrNodeNotFound) || errors.Is(err, ErrNotAnArray)
 }
 
 // ListDir lists the immediate children (keys and prefixes) under prefix,
@@ -235,6 +244,9 @@ func (st *Store) ListPrefix(ctx context.Context, prefix string) ([]string, error
 			continue
 		}
 		for e, err := range st.s.ChunkRefs(ctx, n.Path) {
+			if noArray(err) {
+				break
+			}
 			if err != nil {
 				return nil, err
 			}
@@ -289,6 +301,9 @@ func (st *Store) WalkKeys(ctx context.Context, prefix string) iter.Seq2[string, 
 				continue
 			}
 			for e, err := range st.s.chunkRefs(ctx, n.Path, lead) {
+				if noArray(err) {
+					break
+				}
 				if err == nil {
 					err = ctx.Err()
 				}

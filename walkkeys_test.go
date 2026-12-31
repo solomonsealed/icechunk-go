@@ -226,3 +226,71 @@ func TestWalkKeysCancelled(t *testing.T) {
 		t.Errorf("after cancelling: %d keys, error %v", keys, last)
 	}
 }
+
+// changingStorage calls change once, before it reads a manifest.
+type changingStorage struct {
+	*storage.Memory
+	change func()
+}
+
+func (c *changingStorage) Get(ctx context.Context, key string, opts *storage.GetOptions) ([]byte, error) {
+	if change := c.change; change != nil && strings.HasPrefix(key, "manifests/") {
+		c.change = nil
+		change()
+	}
+	return c.Memory.Get(ctx, key, opts)
+}
+
+// Listings go on if an array that they found has gone since, as when the
+// session commits onto a commit that deleted it (#153).
+func TestListingsWhileArraysGo(t *testing.T) {
+	ctx := context.Background()
+	st := &changingStorage{Memory: storage.NewMemory(nil)}
+	repo, err := icechunk.Create(ctx, st, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := repo.WritableSession(ctx, "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{"/a", "/b", "/c", "/d"} {
+		if err := s.SetMetadata(ctx, p, int32Array([]uint64{4}, []uint64{4})); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.SetChunk(ctx, p, []uint32{0}, int32Bytes(1, 2, 3, 4)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.Commit(ctx, "arrays", nil); err != nil {
+		t.Fatal(err)
+	}
+	for name, list := range map[string]func(*icechunk.Store) []string{
+		"WalkKeys": func(st *icechunk.Store) []string { return walk(t, st, "") },
+		"ListPrefix": func(st *icechunk.Store) []string {
+			keys, err := st.ListPrefix(ctx, "")
+			if err != nil {
+				t.Fatalf("ListPrefix: %v", err)
+			}
+			return keys
+		},
+	} {
+		repo, err := icechunk.Open(ctx, st, nil) // with no manifest in its cache
+		if err != nil {
+			t.Fatal(err)
+		}
+		s, err := repo.WritableSession(ctx, "main")
+		if err != nil {
+			t.Fatal(err)
+		}
+		st.change = func() { // while /a is listed
+			if err := errors.Join(s.DeleteNode(ctx, "/b"), s.DeleteNode(ctx, "/c"), s.CreateGroup(ctx, "/c", nil)); err != nil {
+				t.Error(err)
+			}
+		}
+		got := list(s.Store())
+		if want := []string{"a/c/0", "a/zarr.json", "b/zarr.json", "c/zarr.json", "d/c/0", "d/zarr.json"}; !slices.Equal(got, want) {
+			t.Errorf("%s = %q, want %q", name, got, want)
+		}
+	}
+}

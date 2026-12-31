@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 
 	icechunk "github.com/solomonsealed/icechunk-go"
@@ -24,6 +25,20 @@ func newRepo(t *testing.T) (*icechunk.Repository, *icechunk.Session) {
 		t.Fatal(err)
 	}
 	return repo, w
+}
+
+// changingStorage calls change once, before it reads a manifest.
+type changingStorage struct {
+	*storage.Memory
+	change func()
+}
+
+func (c *changingStorage) Get(ctx context.Context, key string, opts *storage.GetOptions) ([]byte, error) {
+	if change := c.change; change != nil && strings.HasPrefix(key, "manifests/") {
+		c.change = nil
+		change()
+	}
+	return c.Memory.Get(ctx, key, opts)
 }
 
 func int32s(t *testing.T, shape []uint64, values ...int32) *zarr.NDArray {
@@ -170,6 +185,47 @@ func TestConcurrentAppends(t *testing.T) {
 	}
 	if got := values(t, a); !slices.Equal(got, []int32{1, 1, 2, 2}) {
 		t.Errorf("after appending again: %v", got)
+	}
+}
+
+// The last bytes of a key are those of one value, also if it gets a longer
+// one during the read, from a write or from a commit that rebases (#153).
+func TestSuffixWhileChunkChanges(t *testing.T) {
+	ctx := context.Background()
+	st := &changingStorage{Memory: storage.NewMemory(nil)}
+	repo, err := icechunk.Create(ctx, st, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err := repo.WritableSession(ctx, "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sp := spec
+	sp.Shape = []uint64{4}
+	if _, err := zarr.CreateArray(ctx, icezarr.NewStore(w), "a", sp, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := icezarr.NewStore(w).Set(ctx, "a/c/0", []byte("short, end")); err != nil {
+		t.Fatal(err)
+	}
+	commit(t, w)
+	if repo, err = icechunk.Open(ctx, st, nil); err != nil { // with no manifest in its cache
+		t.Fatal(err)
+	}
+	if w, err = repo.WritableSession(ctx, "main"); err != nil {
+		t.Fatal(err)
+	}
+	s := icezarr.NewStore(w)
+	st.change = func() {
+		if err := s.Set(ctx, "a/c/0", []byte("a longer value, END")); err != nil {
+			t.Error(err)
+		}
+	}
+	for _, want := range []string{"end", "END"} {
+		if got, ok, err := s.Get(ctx, "a/c/0", zarr.ByteRange{Offset: -3}); err != nil || !ok || string(got) != want {
+			t.Errorf("the last 3 bytes: %q, %v, %v; want %q", got, ok, err, want)
+		}
 	}
 }
 

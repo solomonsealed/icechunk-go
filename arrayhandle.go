@@ -100,12 +100,6 @@ func (h *ArrayHandle) GetChunkRange(ctx context.Context, coords []uint32, offset
 	if err != nil || ref == nil {
 		return nil, false, err
 	}
-	// Chunk sizes are known from the manifest, so suffix ranges (for
-	// shard indexes) need no extra request.
-	if offset < 0 {
-		length = -offset
-		offset += int64(ref.Size()) // out of range if the suffix is longer than the chunk
-	}
 	data, err := h.s.repo.fetchChunk(h.s.repo.reqChunk(ctx, n.Path, coords), ref, offset, length)
 	return data, err == nil, err
 }

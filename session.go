@@ -152,7 +152,8 @@ func (s *Session) GetChunk(ctx context.Context, path string, coords []uint32) (d
 }
 
 // GetChunkRange returns length encoded bytes of a chunk starting at offset
-// (length < 0 reads to the end). ok is false when the chunk was never written.
+// (length < 0 reads to the end), or, for a negative offset, its last -offset
+// bytes, whatever length. ok is false when the chunk was never written.
 func (s *Session) GetChunkRange(ctx context.Context, path string, coords []uint32, offset, length int64) ([]byte, bool, error) {
 	n, ref, err := s.lookupChunk(ctx, path, coords)
 	if err != nil || ref == nil {

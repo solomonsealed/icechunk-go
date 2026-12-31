@@ -69,20 +69,12 @@ func (s *Store) Get(ctx context.Context, key string, r zarr.ByteRange) ([]byte, 
 	var data []byte
 	var err error
 	switch {
-	case r.Offset < 0:
-		var size int64
-		if size, err = s.st.Size(ctx, key); err == nil {
-			if r.Offset < -size {
-				return nil, true, &zarr.RangeError{Range: r, Size: size}
-			}
-			data, err = s.st.GetRange(ctx, key, size+r.Offset, -r.Offset)
-		}
-	case r.Length < 0: // invalid, but a missing key is reported as such first
+	case r.Offset >= 0 && r.Length < 0: // invalid, but a missing key is reported as such first
 		var size int64
 		if size, err = s.st.Size(ctx, key); err == nil {
 			return nil, true, &zarr.RangeError{Range: r, Size: size}
 		}
-	case r.Length == 0: // to the end
+	case r.Length == 0: // to the end, or a suffix
 		data, err = s.st.GetRange(ctx, key, r.Offset, -1)
 	default:
 		data, err = s.st.GetRange(ctx, key, r.Offset, r.Length)
