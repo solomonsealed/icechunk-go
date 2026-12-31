@@ -236,12 +236,22 @@ func read(ctx context.Context, obj *blob.Client, opts *blob.DownloadStreamOption
 			return downloadResult{}, err
 		}
 		defer r.Body.Close()
-		data, err := io.ReadAll(r.Body)
+		data, err := readAll(r.Body, r.ContentLength)
 		if err != nil {
 			return downloadResult{}, err
 		}
 		return downloadResult{data: data, etag: r.ETag}, nil
 	})
+}
+
+// readAll reads body to its end, into memory of the size that Azure states.
+func readAll(body io.Reader, size *int64) ([]byte, error) {
+	if size == nil || *size < 0 || *size > 64<<20 {
+		return io.ReadAll(body)
+	}
+	buf := bytes.NewBuffer(make([]byte, 0, *size+bytes.MinRead)) // with room to find the end
+	_, err := buf.ReadFrom(body)
+	return buf.Bytes(), err
 }
 
 // GetVersion implements storage.Writer, with the ETag from the read itself.

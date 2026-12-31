@@ -16,6 +16,7 @@
 package gcsstore
 
 import (
+	"bytes"
 	"context"
 	"encoding/hex"
 	"errors"
@@ -217,8 +218,19 @@ func (s *Store) Get(ctx context.Context, key string, opts *storage.GetOptions) (
 		if t := opts.IfUnmodifiedSince; !t.IsZero() && r.Attrs.LastModified.Truncate(time.Second).After(t) {
 			return nil, preconditionFailed(key)
 		}
-		return io.ReadAll(r)
+		return readAll(r)
 	})
+}
+
+// readAll reads r to its end, into memory of the size that GCS states.
+func readAll(r *gcs.Reader) ([]byte, error) {
+	size := r.Remain()
+	if size < 0 || size > 64<<20 {
+		return io.ReadAll(r)
+	}
+	buf := bytes.NewBuffer(make([]byte, 0, size+bytes.MinRead)) // with room to find the end
+	_, err := buf.ReadFrom(r)
+	return buf.Bytes(), err
 }
 
 func etagMatches(want string, attrs *gcs.ObjectAttrs) bool {
@@ -238,7 +250,7 @@ func (s *Store) GetVersion(ctx context.Context, key string) ([]byte, string, err
 			return read{}, err
 		}
 		defer r.Close()
-		data, err := io.ReadAll(r)
+		data, err := readAll(r)
 		return read{data, r.Attrs.Generation}, err
 	})
 	if err != nil {

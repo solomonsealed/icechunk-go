@@ -100,7 +100,10 @@ func send(ctx context.Context, o *Options, r s3req.Request, body []byte) (respon
 		return response{}, err
 	}
 	defer resp.Body.Close()
-	respBody, err := io.ReadAll(resp.Body)
+	respBody, err := s3req.ReadBody(r, resp.StatusCode, resp.ContentLength, resp.Body)
+	if err != nil {
+		err = fmt.Errorf("httpstore: %w", err)
+	}
 	return response{status: resp.StatusCode, body: respBody, etag: resp.Header.Get("ETag"), lastModified: resp.Header.Get("Last-Modified"), header: resp.Header}, err
 }
 
@@ -109,7 +112,7 @@ func checkStatus(o *Options, key string, resp response, opts *storage.GetOptions
 	if o != nil {
 		notFound = o.NotFoundStatus
 	}
-	data, err := s3req.CheckStatus(key, resp.status, resp.body, opts, notFound)
+	data, err := s3req.CheckStatus(key, resp.status, resp.body, notFound)
 	if err == nil {
 		err = s3req.CheckConditions(key, opts, resp.etag, resp.lastModified)
 	}
@@ -119,7 +122,9 @@ func checkStatus(o *Options, key string, resp response, opts *storage.GetOptions
 	return data, err
 }
 
-// HTTP reads objects at baseURL/key with plain GET requests.
+// HTTP reads objects at baseURL/key with plain GET requests. A server that
+// ignores Range sends the object from its start, which makes the read of a
+// range slower, but it takes no more memory.
 type HTTP struct {
 	base string
 	opts *Options
@@ -132,11 +137,10 @@ func New(baseURL string, opts *Options) *HTTP {
 
 // Get implements storage.Storage.
 func (h *HTTP) Get(ctx context.Context, key string, opts *storage.GetOptions) ([]byte, error) {
-	header, err := s3req.GetHeaders(opts)
+	r, err := s3req.GetURL(h.base+"/"+s3req.EscapePath(key), opts)
 	if err != nil {
 		return nil, fmt.Errorf("httpstore: GET %s: %w", key, err)
 	}
-	r := s3req.Request{Method: "GET", URL: h.base + "/" + s3req.EscapePath(key), Header: header}
 	resp, err := do(ctx, h.opts, request(r), nil)
 	if err != nil {
 		return nil, err
