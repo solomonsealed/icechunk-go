@@ -54,7 +54,9 @@ type Options struct {
 
 	// CacheBytes bounds the memory used to cache decoded snapshots and
 	// manifests, and the nodes of the arrays whose chunks are read or written.
-	// Zero means 256 MiB; negative disables caching.
+	// A single manifest or snapshot that is larger is kept too, until something
+	// else is loaded: every chunk that is read needs its manifest. Zero means
+	// 256 MiB; negative disables caching.
 	CacheBytes int64
 
 	// MaxMetadataSize bounds, in bytes, what a metadata file (the repo info

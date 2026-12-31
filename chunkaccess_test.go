@@ -304,3 +304,51 @@ func TestNodeIsTheCallers(t *testing.T) {
 		}
 	}
 }
+
+// A manifest that is larger than the cache is read once for a series of
+// chunks. It was read again for each (#136).
+func TestLargeManifestIsReadOnce(t *testing.T) {
+	ctx := context.Background()
+	mem := storage.NewMemory(nil)
+	repo, err := icechunk.Create(ctx, mem, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const chunks = 1000 // in a manifest of about 40 kB
+	_, err = repo.Transaction(ctx, "main", "chunks", func(s *icechunk.Session) error {
+		if err := s.SetMetadata(ctx, "/a", int32Array([]uint64{chunks}, []uint64{1})); err != nil {
+			return err
+		}
+		h, err := s.ArrayHandle("/a")
+		for i := 0; i < chunks && err == nil; i++ {
+			err = h.SetChunk(ctx, []uint32{uint32(i)}, int32Bytes(int32(i)), nil)
+		}
+		return err
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		cache int64
+		want  int
+	}{{10_000, 1}, {-1, 20}} {
+		st := &countingStorage{Storage: mem}
+		repo, err := icechunk.Open(ctx, st, &icechunk.Options{CacheBytes: c.cache})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i := range uint32(20) {
+			// Each request to a server opens a session.
+			s, err := repo.ReadonlySession(ctx, icechunk.AtBranch("main"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if data, ok, err := s.GetChunk(ctx, "/a", []uint32{i}); err != nil || !ok || !bytes.Equal(data, int32Bytes(int32(i))) {
+				t.Errorf("chunk %d: %v, %v, %v", i, data, ok, err)
+			}
+		}
+		if st.manifests != c.want {
+			t.Errorf("CacheBytes %d: %d reads of the manifest for 20 chunks, want %d", c.cache, st.manifests, c.want)
+		}
+	}
+}

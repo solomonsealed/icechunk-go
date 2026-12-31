@@ -23,6 +23,11 @@ type Cache[K comparable] struct {
 	order    *list.List // front = most recently used
 	entries  map[K]*list.Element
 	inflight map[inflightKey[K]]*inflightLoad
+	// large is the last value that was larger than the budget, if nothing
+	// was loaded since. Calls for it often come in a series, one for each
+	// chunk of an array, and each would load it. It goes before the next load
+	// starts, so that it never takes memory beside another one of its size.
+	large *entry[K]
 }
 
 type inflightKey[K comparable] struct {
@@ -45,7 +50,8 @@ type inflightLoad struct {
 	abandoned bool
 }
 
-// New returns a cache that holds values of at most budget bytes in total.
+// New returns a cache that holds values of at most budget bytes in total, and
+// one larger value until the next load. A budget of 0 or less holds nothing.
 func New[K comparable](budget int64) *Cache[K] {
 	return &Cache[K]{
 		budget:   budget,
@@ -76,6 +82,10 @@ func (c *Cache[K]) tryGet(ctx context.Context, key K, load func() (any, int64, e
 		c.mu.Unlock()
 		return v, nil, false
 	}
+	if l := c.large; l != nil && l.key == key {
+		c.mu.Unlock()
+		return l.val, nil, false
+	}
 	ik := inflightKey[K]{key: key, scope: storage.Scope(ctx)}
 	if fl, ok := c.inflight[ik]; ok {
 		c.mu.Unlock()
@@ -91,6 +101,7 @@ func (c *Cache[K]) tryGet(ctx context.Context, key K, load func() (any, int64, e
 	}
 	fl := &inflightLoad{done: make(chan struct{})}
 	c.inflight[ik] = fl
+	c.large = nil
 	c.mu.Unlock()
 
 	val, size, err := load()
@@ -101,7 +112,11 @@ func (c *Cache[K]) tryGet(ctx context.Context, key K, load func() (any, int64, e
 	c.mu.Lock()
 	delete(c.inflight, ik)
 	_, cached := c.entries[key] // another scope may have stored it meanwhile
-	if err == nil && size <= c.budget && !cached {
+	switch {
+	case err != nil || cached || c.budget <= 0:
+	case size > c.budget:
+		c.large = &entry[K]{key: key, val: val, size: size}
+	default:
 		c.entries[key] = c.order.PushFront(&entry[K]{key: key, val: val, size: size})
 		c.used += size
 		for c.used > c.budget {
