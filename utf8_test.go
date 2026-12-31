@@ -318,7 +318,7 @@ func TestStoredStringsNotUTF8(t *testing.T) {
 		doc.branches[latin1], doc.tags[latin1] = tip, tip
 		for i := range doc.snapshots {
 			doc.snapshots[i].message = latin1
-			doc.snapshots[i].metadata = append(doc.snapshots[i].metadata, rawMetadataItem{name: latin1, value: doc.snapshots[0].metadata[0].value})
+			doc.snapshots[i].metadata = append(doc.snapshots[i].metadata, rawMetadataItem{name: latin1, value: flex(t, "value")})
 		}
 		return docUpdate{typ: fbs.UpdateTypeBranchCreatedUpdate, name: latin1}, nil
 	}); err != nil {
