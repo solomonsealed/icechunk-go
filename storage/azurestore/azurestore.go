@@ -6,13 +6,17 @@ package azurestore
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
 	"math"
+	"net"
 	"net/http"
 	"net/url"
+	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
@@ -84,12 +88,34 @@ func New(cfg Config, opts *azblob.ClientOptions) (*Store, error) {
 		options = *opts
 	}
 	options.Retry.MaxRetries = -1
+	if options.Transport == nil {
+		options.Transport = defaultClient()
+	}
 	client, err := newClient(u, cfg, &options)
 	if err != nil {
 		return nil, fmt.Errorf("azurestore: %w", err)
 	}
 	return NewWithClient(client, cfg.Container, cfg.Prefix), nil
 }
+
+// defaultClient is set up as the SDK's own, except that it keeps 100 idle
+// connections to a host and not 10: arrays read 16 chunks at a time.
+var defaultClient = sync.OnceValue(func() *http.Client {
+	t := &http.Transport{
+		Proxy:                 http.ProxyFromEnvironment,
+		ForceAttemptHTTP2:     true,
+		HTTP2:                 &http.HTTP2Config{SendPingTimeout: 10 * time.Second, PingTimeout: 5 * time.Second},
+		MaxIdleConnsPerHost:   100,
+		IdleConnTimeout:       90 * time.Second,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ExpectContinueTimeout: time.Second,
+		TLSClientConfig:       &tls.Config{MinVersion: tls.VersionTLS12, Renegotiation: tls.RenegotiateFreelyAsClient},
+	}
+	if runtime.GOARCH != "wasm" { // with a dialer, net/http would not use fetch there
+		t.DialContext = (&net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}).DialContext
+	}
+	return &http.Client{Transport: t}
+})
 
 func newClient(endpoint *url.URL, cfg Config, opts *azblob.ClientOptions) (*azblob.Client, error) {
 	switch {
