@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"sort"
 	"strconv"
+	"strings"
 )
 
 // EncodeFlexBuffer encodes a JSON-compatible value (nil, bool, integers,
@@ -139,6 +140,9 @@ func (e *flexEncoder) value(v any, depth int) (flexItem, error) {
 		// Keys: null-terminated strings, then a typed vector of offsets.
 		keyPos := make([]int, len(keys))
 		for i, k := range keys {
+			if strings.Contains(k, "\x00") {
+				return flexItem{}, fmt.Errorf("flexbuffer: map key %q holds a zero byte, where a reader would cut it off", k)
+			}
 			keyPos[i] = len(e.buf)
 			e.buf = append(append(e.buf, k...), 0)
 		}

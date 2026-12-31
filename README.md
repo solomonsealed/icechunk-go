@@ -201,10 +201,11 @@ and either can append to a repository the other wrote.
   virtual references and deletions, then `Commit` with metadata. Reads in a
   writable session see its uncommitted changes. A `zarr.json` is accepted
   or refused (`ErrInvalidMetadata`) as upstream's store does, and its chunk
-  grid counted the same way. As upstream, a repository whose status is not
-  online refuses `WritableSession` before anything is written, and the
-  commits of sessions opened earlier, with `ErrRepositoryNotOnline` giving
-  the status's reason.
+  grid counted the same way; one that is not UTF-8, which upstream can store
+  and zarr-python then cannot read, is refused too. As upstream, a repository
+  whose status is not online refuses `WritableSession` before anything is
+  written, and the commits of sessions opened earlier, with
+  `ErrRepositoryNotOnline` giving the status's reason.
 - Commits follow upstream's protocol: chunks, manifests, transaction log and
   snapshot are written first, then the repo info file is replaced with a
   conditional write (after backing it up to `overwritten/`), retrying when
@@ -220,6 +221,15 @@ and either can append to a repository the other wrote.
   structs become objects and `[]byte` a base64 string. Writes are refused
   when the local clock is more than 10 minutes off the object store's, as
   upstream does, since future timestamps would block other writers.
+- Every string has to be UTF-8, as upstream's are: commit messages and
+  metadata, the names of branches and tags, the paths and `zarr.json` of
+  nodes and the attributes given to `CreateGroup`, the locations and ETags of
+  virtual chunks and the patterns of split rules. Any other is refused with
+  `ErrNotUTF8` before anything is stored. icechunk-python opens no metadata
+  file with such a message, name or path, so a single commit message would
+  shut it out of the repository. Strings that are UTF-8 are stored as they
+  are, also empty ones and those with control characters. Only a key inside a
+  metadata value cannot hold a zero byte, which ends keys in FlexBuffers.
 - Branches and tags: create, reset and delete, honouring the repository's
   status and feature flags. The ops log and everything else in the repo info
   file are carried over byte-for-byte. `ResetBranchFrom` resets a branch

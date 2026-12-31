@@ -419,6 +419,9 @@ func (s *Session) setMetadataIfAbsent(path string, zarrJSON []byte) error {
 	if err != nil {
 		return err
 	}
+	if err := checkUTF8("node path", path); err != nil {
+		return err
+	}
 	s.gen++
 	n := &Node{ID: randomNodeID(), Path: path, Type: typ, ZarrMetadata: append([]byte(nil), zarrJSON...)}
 	if typ == ArrayNode {

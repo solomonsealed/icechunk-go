@@ -11,6 +11,7 @@ import (
 	"math"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	icechunk "github.com/solomonsealed/icechunk-go"
 	"github.com/solomonsealed/icechunk-go/icezarr"
@@ -43,6 +44,9 @@ func (s *Service) authorized(r *Request) error {
 }
 
 func decodeJSON(body []byte, v any) error {
+	if !utf8.Valid(body) {
+		return badRequest("invalid JSON body: not valid UTF-8") // Decode would change it
+	}
 	dec := json.NewDecoder(bytes.NewReader(body))
 	dec.UseNumber()
 	if err := dec.Decode(v); err != nil {
@@ -130,6 +134,9 @@ func (s *Service) write(ctx context.Context, r *Request) (*Response, error) {
 	q := r.URL.Query()
 	branch := cmp.Or(q.Get("branch"), s.DefaultRef, "main")
 	path := r.URL.Path
+	if !utf8.ValidString(q.Get("message")) {
+		return nil, badRequest("message is not valid UTF-8") // before chunks are stored
+	}
 	var message string
 	session, err := s.Repo.WritableSession(ctx, branch)
 	if err != nil {
@@ -190,6 +197,8 @@ func (s *Service) write(ctx context.Context, r *Request) (*Response, error) {
 	default:
 		return nil, &httpError{405, "method not allowed"}
 	}
+	// An older version may have stored a path that is not UTF-8.
+	message = strings.ToValidUTF8(message, "\ufffd")
 	id, err := session.Commit(ctx, cmp.Or(q.Get("message"), message), &icechunk.CommitOptions{Rebase: true})
 	if err != nil {
 		return nil, err
