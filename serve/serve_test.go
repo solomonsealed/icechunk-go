@@ -3,6 +3,7 @@ package serve
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"net/url"
 	"reflect"
@@ -236,6 +237,59 @@ func TestSummaryReads(t *testing.T) {
 			}
 			if n := st.reads["repo"]; n != tc.repoReads {
 				t.Errorf("summary read the repo info file %d times, want %d", n, tc.repoReads)
+			}
+		})
+	}
+}
+
+// A request looks for its ref as a branch, a tag and a snapshot id in one read of
+// a spec v2 repository's repo info file. A spec v1 repository has a file for each
+// ref, and one for a deleted tag.
+func TestRefReads(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		fixture, files  string // that hold the refs
+		branch, tag, id int    // reads of them to find each kind of ref
+	}{
+		{"upstream/test-repo-v2", "repo", 1, 1, 1},
+		{"upstream/test-repo-v1", "refs/", 1, 3, 3},
+	} {
+		t.Run(tc.fixture, func(t *testing.T) {
+			st := &countingLocal{Local: storage.NewLocal("../testdata/" + tc.fixture), reads: map[string]int{}}
+			repo, err := icechunk.Open(ctx, st, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			tip, err := repo.LookupBranch(ctx, "my-branch")
+			if err != nil {
+				t.Fatal(err)
+			}
+			request := func(target string, status, reads int) string {
+				t.Helper()
+				clear(st.reads)
+				r := get(t, &Service{Repo: repo}, target, nil)
+				n := 0
+				for key, k := range st.reads {
+					if strings.HasPrefix(key, tc.files) {
+						n += k
+					}
+				}
+				if r.Status != status || n != reads {
+					t.Errorf("GET %s: status %d after %d reads of %s, want %d after %d", target, r.Status, n, tc.files, status, reads)
+				}
+				return string(r.Body)
+			}
+			// The fixture's tag is at the tip of the branch.
+			for _, path := range []string{"/zarr/%s/zarr.json", "/log?ref=%s", "/nodes?ref=%s"} {
+				want := request(fmt.Sprintf(path, "my-branch"), 200, tc.branch)
+				if got := request(fmt.Sprintf(path, "it%20also%20works!"), 200, tc.tag); got != want {
+					t.Errorf("%s of a tag: %s, want %s", path, got, want)
+				}
+				if got := request(fmt.Sprintf(path, tip), 200, tc.id); got != want {
+					t.Errorf("%s of a snapshot id: %s, want %s", path, got, want)
+				}
+				request(fmt.Sprintf(path, "none"), 404, tc.tag)
+				request(fmt.Sprintf(path, icechunk.SnapshotID{1}), 404, tc.id)
 			}
 		})
 	}

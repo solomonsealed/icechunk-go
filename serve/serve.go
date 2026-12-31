@@ -31,6 +31,7 @@
 package serve
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -194,26 +195,15 @@ func (s *Service) route(ctx context.Context, r *Request) (*Response, error) {
 	return nil, &httpError{404, "not found: " + path}
 }
 
-// resolve turns a ref string into a session: branch, then tag, then id.
+// version returns what a ref string selects: a branch, else a tag, else a
+// snapshot id.
+func (s *Service) version(ref string) icechunk.Version {
+	return icechunk.AtRef(cmp.Or(ref, s.DefaultRef, "main"))
+}
+
+// resolve turns a ref string into a session.
 func (s *Service) resolve(ctx context.Context, ref string) (*icechunk.Session, error) {
-	if ref == "" {
-		ref = s.DefaultRef
-	}
-	if ref == "" {
-		ref = "main"
-	}
-	sess, err := s.Repo.ReadonlySession(ctx, icechunk.AtBranch(ref))
-	if !errors.Is(err, icechunk.ErrRefNotFound) {
-		return sess, err
-	}
-	sess, err = s.Repo.ReadonlySession(ctx, icechunk.AtTag(ref))
-	if !errors.Is(err, icechunk.ErrRefNotFound) {
-		return sess, err
-	}
-	if id, perr := icechunk.ParseSnapshotID(ref); perr == nil {
-		return s.Repo.ReadonlySession(ctx, icechunk.AtSnapshot(id))
-	}
-	return nil, err
+	return s.Repo.ReadonlySession(ctx, s.version(ref))
 }
 
 func (s *Service) summary(ctx context.Context) (*Response, error) {
@@ -273,12 +263,8 @@ func (s *Service) log(ctx context.Context, q url.Values) (*Response, error) {
 		}
 		limit = n
 	}
-	sess, err := s.resolve(ctx, q.Get("ref"))
-	if err != nil {
-		return nil, err
-	}
 	out := []commitJSON{}
-	for si, err := range s.Repo.Ancestry(ctx, icechunk.AtSnapshot(sess.SnapshotID())) {
+	for si, err := range s.Repo.Ancestry(ctx, s.version(q.Get("ref"))) {
 		if err != nil {
 			return nil, err
 		}
