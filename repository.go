@@ -110,9 +110,10 @@ type Repository struct {
 	cache      *cache.Cache[cacheKey]
 	containers []virtualContainer
 
-	mu     sync.Mutex
-	info   *RepoInfo
-	infoAt time.Time
+	mu        sync.Mutex
+	info      *RepoInfo // the newest file seen
+	infoAt    time.Time // when it was, zero to read the file again
+	refreshes uint64    // calls of Refresh
 }
 
 // cacheKey names a snapshot or manifest in Repository.cache.
@@ -190,30 +191,54 @@ func (r *Repository) fetchRepoInfo(ctx context.Context) (*RepoInfo, error) {
 // RepoInfo returns the decoded repo info file of a spec v2 repository,
 // refetching it when older than Options.RepoInfoTTL.
 func (r *Repository) RepoInfo(ctx context.Context) (*RepoInfo, error) {
+	info, _, err := r.repoInfo(ctx)
+	return info, err
+}
+
+// repoInfo is RepoInfo, and reports whether info was kept from an earlier
+// request.
+func (r *Repository) repoInfo(ctx context.Context) (info *RepoInfo, kept bool, err error) {
 	if r.spec < 2 {
-		return nil, fmt.Errorf("icechunk: spec v%d repositories have no repo info file", r.spec)
+		return nil, false, fmt.Errorf("icechunk: spec v%d repositories have no repo info file", r.spec)
 	}
 	r.mu.Lock()
 	if r.info != nil && r.opts.RepoInfoTTL > 0 && time.Since(r.infoAt) < r.opts.RepoInfoTTL {
 		info := r.info
 		r.mu.Unlock()
-		return info, nil
+		return info, true, nil
 	}
+	refreshes := r.refreshes
 	r.mu.Unlock()
-	info, err := r.fetchRepoInfo(ctx)
+	info, err = r.fetchRepoInfo(ctx)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
+	r.keep(info, refreshes)
+	return info, false, nil
+}
+
+// keep makes info, the result of a request, the file that lookups use, unless a
+// newer one is there: requests can end in another order than the store carried
+// them out in. Every version of the file has a later update than the one before.
+// refreshes is r.refreshes from when the request began. If Refresh was called
+// since, the next lookup still reads the file again.
+func (r *Repository) keep(info *RepoInfo, refreshes uint64) {
 	r.mu.Lock()
-	r.info, r.infoAt = info, time.Now()
-	r.mu.Unlock()
-	return info, nil
+	defer r.mu.Unlock()
+	if r.info != nil && info.changedAt().Before(r.info.changedAt()) {
+		return
+	}
+	r.info = info
+	if r.refreshes == refreshes {
+		r.infoAt = time.Now()
+	}
 }
 
 // Refresh forces the next ref lookup to refetch the repo info file.
 func (r *Repository) Refresh() {
 	r.mu.Lock()
 	r.infoAt = time.Time{}
+	r.refreshes++
 	r.mu.Unlock()
 }
 
@@ -506,17 +531,14 @@ func (r *Repository) Resolve(ctx context.Context, v Version) (SnapshotID, error)
 // not list, refetching a cached repo info that may predate it.
 func (r *Repository) checkListed(ctx context.Context, id SnapshotID) error {
 	for attempt := 0; attempt < 2; attempt++ {
-		info, err := r.RepoInfo(ctx)
+		info, kept, err := r.repoInfo(ctx)
 		if err != nil {
 			return err
 		}
 		if _, ok := info.snapshot(id); ok {
 			return nil
 		}
-		r.mu.Lock()
-		cached := r.opts.RepoInfoTTL > 0 && r.infoAt != (time.Time{})
-		r.mu.Unlock()
-		if !cached {
+		if !kept {
 			break
 		}
 		r.Refresh()
