@@ -312,11 +312,44 @@ func (cs *changeSet) overlay(n *Node) (*Node, error) {
 func (s *Session) nodes() ([]*Node, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	base, err := s.snap.Nodes()
+	return s.nodesLocked("")
+}
+
+// tree returns the nodes at path and below it as the session sees them,
+// sorted by path.
+func (s *Session) tree(path string) ([]*Node, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.treeLocked(path)
+}
+
+// treeLocked is tree, for callers holding s.mu, with path normalized.
+func (s *Session) treeLocked(path string) ([]*Node, error) {
+	if path == "/" {
+		return s.nodesLocked("")
+	}
+	below, err := s.nodesLocked(path + "/")
+	if err != nil {
+		return nil, err
+	}
+	n, err := s.nodeLocked(path)
+	if errors.Is(err, ErrNodeNotFound) {
+		return below, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return append([]*Node{n}, below...), nil
+}
+
+// nodesLocked returns the nodes whose path begins with prefix as the session
+// sees them, sorted by path, for callers holding s.mu.
+func (s *Session) nodesLocked(prefix string) ([]*Node, error) {
+	base, err := s.snap.nodesUnder(prefix)
 	if err != nil || s.cs == nil {
 		return base, err
 	}
-	out := make([]*Node, 0, len(base)+len(s.cs.newNodes))
+	out := make([]*Node, 0, len(base))
 	for _, n := range base {
 		if _, replaced := s.cs.newNodes[n.Path]; replaced {
 			continue
@@ -328,10 +361,34 @@ func (s *Session) nodes() ([]*Node, error) {
 		out = append(out, o)
 	}
 	for _, n := range s.cs.newNodes {
-		out = append(out, n)
+		if strings.HasPrefix(n.Path, prefix) {
+			out = append(out, n)
+		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Path < out[j].Path })
 	return out, nil
+}
+
+// children returns the names of the nodes directly below base, which is "/"
+// or the path of a group and "/", as the session sees them.
+func (s *Session) children(base string) ([]string, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var names []string
+	err := s.snap.children(base, func(name string, id NodeID) {
+		if s.cs == nil || s.cs.deleted[id] == nil {
+			names = append(names, name)
+		}
+	})
+	if err != nil || s.cs == nil {
+		return names, err
+	}
+	for path := range s.cs.newNodes {
+		if name, ok := strings.CutPrefix(path, base); ok && name != "" && !strings.Contains(name, "/") {
+			names = append(names, name)
+		}
+	}
+	return names, nil
 }
 
 // sessionChunkLocked returns the session's edit for a chunk, if any, for
@@ -531,10 +588,6 @@ func (s *Session) DeleteNode(ctx context.Context, path string) error {
 	if err != nil {
 		return err
 	}
-	all, err := s.nodes()
-	if err != nil {
-		return err
-	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.cs == nil {
@@ -545,11 +598,12 @@ func (s *Session) DeleteNode(ctx context.Context, path string) error {
 	} else if err != nil {
 		return err
 	}
+	nodes, err := s.treeLocked(path)
+	if err != nil {
+		return err
+	}
 	s.gen++
-	for _, n := range all {
-		if n.Path != path && !(path == "/" || strings.HasPrefix(n.Path, path+"/")) {
-			continue
-		}
+	for _, n := range nodes {
 		if nn, isNew := s.cs.newNodes[n.Path]; isNew && nn.ID == n.ID {
 			delete(s.cs.newNodes, n.Path)
 		} else {

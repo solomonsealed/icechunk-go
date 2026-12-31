@@ -153,21 +153,11 @@ func (st *Store) ListDir(ctx context.Context, prefix string) ([]string, error) {
 	case err == nil && node.Type == ArrayNode:
 		return []string{"c", "zarr.json"}, nil
 	case err == nil:
-		nodes, err := st.s.nodes()
+		names, err := st.s.children(strings.TrimSuffix(path, "/") + "/")
 		if err != nil {
 			return nil, err
 		}
-		out := []string{"zarr.json"}
-		base := path
-		if base != "/" {
-			base += "/"
-		}
-		for _, n := range nodes {
-			rest, ok := strings.CutPrefix(n.Path, base)
-			if ok && rest != "" && !strings.Contains(rest, "/") {
-				out = append(out, rest)
-			}
-		}
+		out := append(names, "zarr.json")
 		sort.Strings(out)
 		return out, nil
 	case !errors.Is(err, ErrNodeNotFound):
@@ -226,15 +216,12 @@ func (st *Store) ListPrefix(ctx context.Context, prefix string) ([]string, error
 		}
 		root = path
 	}
-	nodes, err := st.s.nodes()
+	nodes, err := st.s.tree(root)
 	if err != nil {
 		return nil, err
 	}
 	var out []string
 	for _, n := range nodes {
-		if root != "/" && n.Path != root && !strings.HasPrefix(n.Path, root+"/") {
-			continue
-		}
 		if n.Path == "/" {
 			out = append(out, "zarr.json")
 		} else {
@@ -269,7 +256,7 @@ func (st *Store) ListPrefix(ctx context.Context, prefix string) ([]string, error
 // is yielded last.
 func (st *Store) WalkKeys(ctx context.Context, prefix string) iter.Seq2[string, error] {
 	return func(yield func(string, error) bool) {
-		nodes, err := st.s.nodes()
+		nodes, err := st.s.nodesOfKeys(prefix)
 		if err != nil {
 			yield("", err)
 			return
@@ -317,6 +304,31 @@ func (st *Store) WalkKeys(ctx context.Context, prefix string) iter.Seq2[string, 
 			}
 		}
 	}
+}
+
+// nodesOfKeys returns, sorted by path, the nodes that can have a key which
+// begins with prefix: those whose path begins with it, and those that it leads
+// through, since "a/c/0" may be a chunk of /a.
+func (s *Session) nodesOfKeys(prefix string) ([]*Node, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	path := "/" + prefix
+	var out []*Node
+	for _, anc := range ancestors(path) {
+		if p, err := normalizePath(anc); err != nil || p != anc {
+			break // no node has this path, or one below it
+		}
+		n, err := s.nodeLocked(anc)
+		if errors.Is(err, ErrNodeNotFound) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, n)
+	}
+	below, err := s.nodesLocked(path)
+	return append(out, below...), err
 }
 
 // leadingCoords returns the chunk coordinates that rest, what a key prefix

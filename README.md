@@ -117,6 +117,9 @@ and either can append to a repository the other wrote.
 
 - **Spec versions 1, 2 and 2.1**, including repositories migrated from v1 to
   v2, manifest splitting, expired repositories, and the v1 `refs/` layout.
+  icechunk-python 0.2.0 to 1.1.2 stored nodes in an order in which upstream
+  does not find all of those with names such as `a-b` or `t.2m`. This library
+  finds them.
 - **Inline, native and virtual chunks.** This includes dictionary-compressed
   virtual chunk locations, and ETag / last-modified checksums enforced as
   conditional reads.
