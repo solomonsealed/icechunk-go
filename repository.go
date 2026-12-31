@@ -110,13 +110,10 @@ type Repository struct {
 	cache      *cache.Cache[cacheKey]
 	containers []virtualContainer
 
-	mu     sync.Mutex
-	info   *RepoInfo
-	infoAt time.Time // zero to read the file again
-	// infoGen counts the calls of setInfo. Requests can end in another order
-	// than they began, so one keeps its result only if there was no call since
-	// it began: the other result may be the newer one.
-	infoGen uint64
+	mu        sync.Mutex
+	info      *RepoInfo // the newest file seen
+	infoAt    time.Time // when it was, zero to read the file again
+	refreshes uint64    // calls of Refresh
 }
 
 // cacheKey names a snapshot or manifest in Repository.cache.
@@ -210,31 +207,38 @@ func (r *Repository) repoInfo(ctx context.Context) (info *RepoInfo, kept bool, e
 		r.mu.Unlock()
 		return info, true, nil
 	}
-	gen := r.infoGen
+	refreshes := r.refreshes
 	r.mu.Unlock()
 	info, err = r.fetchRepoInfo(ctx)
 	if err != nil {
 		return nil, false, err
 	}
-	r.mu.Lock()
-	if r.infoGen == gen {
-		r.setInfo(info, time.Now())
-	}
-	r.mu.Unlock()
+	r.keep(info, refreshes)
 	return info, false, nil
 }
 
-// setInfo keeps info for lookups until its TTL ends, or, if at is zero, only
-// for the repository's config. The caller holds r.mu.
-func (r *Repository) setInfo(info *RepoInfo, at time.Time) {
-	r.info, r.infoAt = info, at
-	r.infoGen++
+// keep makes info, the result of a request, the file that lookups use, unless a
+// newer one is there: requests can end in another order than the store carried
+// them out in. Every version of the file has a later update than the one before.
+// refreshes is r.refreshes from when the request began. If Refresh was called
+// since, the next lookup still reads the file again.
+func (r *Repository) keep(info *RepoInfo, refreshes uint64) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.info != nil && info.changedAt().Before(r.info.changedAt()) {
+		return
+	}
+	r.info = info
+	if r.refreshes == refreshes {
+		r.infoAt = time.Now()
+	}
 }
 
 // Refresh forces the next ref lookup to refetch the repo info file.
 func (r *Repository) Refresh() {
 	r.mu.Lock()
-	r.setInfo(r.info, time.Time{})
+	r.infoAt = time.Time{}
+	r.refreshes++
 	r.mu.Unlock()
 }
 

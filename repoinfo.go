@@ -408,3 +408,11 @@ func sortedKeys(m map[string]SnapshotID) []string {
 	sort.Strings(out)
 	return out
 }
+
+// changedAt returns the time of the latest update.
+func (ri *RepoInfo) changedAt() time.Time {
+	if len(ri.Updates) == 0 {
+		return time.Time{}
+	}
+	return ri.Updates[0].UpdatedAt
+}

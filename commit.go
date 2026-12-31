@@ -220,11 +220,16 @@ func backupName(now time.Time) string {
 // first, up to the repository's repo_update_retries (as upstream: at most
 // max_tries attempts). As upstream requires, the replaced file is first
 // copied to overwritten/.
-func (r *Repository) updateRepo(ctx context.Context, mutate func(doc *repoDoc, backup string, now time.Time) error) error {
+func (r *Repository) updateRepo(ctx context.Context, mutate func(doc *repoDoc, backup string, now time.Time) error) (err error) {
 	w, err := r.writer()
 	if err != nil {
 		return err
 	}
+	defer func() {
+		if err != nil {
+			r.Refresh() // the file may have changed all the same
+		}
+	}()
 	ctx = r.req(ctx)
 	retries := resolveRepoUpdateRetries(r.storedConfig())
 	for attempt := 1; attempt <= retries.maxTries; attempt++ {
@@ -281,7 +286,7 @@ func (r *Repository) updateRepo(ctx context.Context, mutate func(doc *repoDoc, b
 			}
 		}
 		r.mu.Lock()
-		gen := r.infoGen
+		refreshes := r.refreshes
 		r.mu.Unlock()
 		if _, err := w.Put(ctx, repoInfoPath, enc, ws.repoInfo(doc.specVersion, storage.PutOptions{IfMatch: version})); err != nil {
 			if errors.Is(err, storage.ErrPreconditionFailed) {
@@ -290,13 +295,7 @@ func (r *Repository) updateRepo(ctx context.Context, mutate func(doc *repoDoc, b
 			return fmt.Errorf("icechunk: writing repo info: %w", err)
 		}
 		if info, err := parseRepoInfo(enc, 0); err == nil {
-			r.mu.Lock()
-			at := time.Now()
-			if r.infoGen != gen {
-				at = time.Time{} // the next lookup finds out whose file is newer
-			}
-			r.setInfo(info, at)
-			r.mu.Unlock()
+			r.keep(info, refreshes)
 		}
 		return nil
 	}
