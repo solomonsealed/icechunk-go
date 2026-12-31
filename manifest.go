@@ -2,6 +2,7 @@ package icechunk
 
 import (
 	"bytes"
+	"cmp"
 	"fmt"
 	"sort"
 	"sync"
@@ -154,16 +155,42 @@ func (m *Manifest) lookup(node NodeID, coords []uint32) (ref *ChunkRef, found bo
 	return ref, err == nil, err
 }
 
+// compareLead compares the first coordinates of ref with lead.
+func compareLead(ref *fbs.ChunkRef, lead []uint32) int {
+	for i := 0; i < len(lead) && i < ref.IndexLength(); i++ {
+		if a := ref.Index(i); a != lead[i] {
+			return cmp.Compare(a, lead[i])
+		}
+	}
+	return 0
+}
+
 // forEach calls fn for every chunk ref of node, in coordinate order.
-func (m *Manifest) forEach(node NodeID, fn func(coords []uint32, ref *ChunkRef) error) (err error) {
+func (m *Manifest) forEach(node NodeID, fn func(coords []uint32, ref *ChunkRef) error) error {
+	return m.forEachUnder(node, nil, fn)
+}
+
+// forEachUnder is forEach for the chunks whose first coordinates are lead,
+// which it finds by binary search: refs are sorted by their coordinates.
+func (m *Manifest) forEachUnder(node NodeID, lead []uint32, fn func(coords []uint32, ref *ChunkRef) error) (err error) {
 	defer recoverFormat(&err)
 	am, ok := m.arrayManifest(node)
 	if !ok {
 		return nil
 	}
 	var cr fbs.ChunkRef
-	for i := 0; i < am.RefsLength(); i++ {
+	first := 0
+	if len(lead) > 0 {
+		first = sort.Search(am.RefsLength(), func(i int) bool {
+			am.Refs(&cr, i)
+			return compareLead(&cr, lead) >= 0
+		})
+	}
+	for i := first; i < am.RefsLength(); i++ {
 		am.Refs(&cr, i)
+		if compareLead(&cr, lead) > 0 {
+			break
+		}
 		coords := make([]uint32, vecLen(cr.IndexLength(), m.buf))
 		for j := range coords {
 			coords[j] = cr.Index(j)
