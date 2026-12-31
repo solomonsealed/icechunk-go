@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -329,5 +330,146 @@ func checkStored(t *testing.T, what string, st *storage.Memory, key string) {
 		if _, err := st.Get(t.Context(), need, nil); err != nil {
 			t.Errorf("%s: a snapshot is in the storage without its %s", what, need)
 		}
+	}
+}
+
+// gets counts the requests for the keys below prefix.
+func (s *distantStore) gets(prefix string) (n int) {
+	for _, r := range s.log {
+		if r.method == "GET" && strings.HasPrefix(r.key, prefix) {
+			n++
+		}
+	}
+	return n
+}
+
+// chunkRefs returns the chunks of the arrays of a distantRepo on main, with
+// their references.
+func chunkRefs(t *testing.T, repo *icechunk.Repository, arrays int) map[string]icechunk.ChunkRef {
+	t.Helper()
+	s, err := repo.ReadonlySession(t.Context(), icechunk.AtBranch("main"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	refs := map[string]icechunk.ChunkRef{}
+	for a := range arrays {
+		path := fmt.Sprintf("/v%02d", a)
+		for e, err := range s.ChunkRefs(t.Context(), path) {
+			if err != nil {
+				t.Fatal(err)
+			}
+			refs[fmt.Sprint(path, e.Coords)] = *e.Ref
+		}
+	}
+	return refs
+}
+
+// A repository does not download the manifests that it wrote: it has them for
+// the reads and the commits that follow. It read each of them again (#116).
+func TestCommitKeepsItsManifests(t *testing.T) {
+	const arrays, splits = 3, 2
+	ctx := t.Context()
+	for _, c := range []struct {
+		cache int64
+		gets  []int // of manifests, in each round
+	}{
+		{0, []int{arrays * splits, 0, 0}}, // the first commit changes manifests of another handle
+		{-1, []int{2 * arrays * splits, 2 * arrays * splits, 2 * arrays * splits}},
+	} {
+		st, repo := distantRepo(t, arrays, splits, &icechunk.Options{CacheBytes: c.cache})
+		for round, want := range c.gets {
+			st.log = nil
+			s, err := repo.WritableSession(ctx, "main")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := step(ctx, s, arrays, splits, 1+round); err != nil {
+				t.Fatal(err)
+			}
+			// One chunk of each other kind.
+			if err := s.SetChunk(ctx, "/v00", []uint32{9}, make([]byte, 600)); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.SetVirtualRef(ctx, "/v00", []uint32{19}, icechunk.VirtualRef{Location: "s3://bucket/key", Offset: 7, Length: 8, ETag: "tag"}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.Commit(ctx, "step", nil); err != nil {
+				t.Fatal(err)
+			}
+			refs := chunkRefs(t, repo, arrays)
+			if n := st.gets("manifests/"); n != want {
+				t.Errorf("CacheBytes %d, round %d: %d reads of manifests, want %d", c.cache, round, n, want)
+			}
+			fresh, err := icechunk.Open(ctx, st.Memory, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := chunkRefs(t, fresh, arrays); len(want) != arrays*splits*(2+round)+2 || !reflect.DeepEqual(refs, want) {
+				t.Errorf("CacheBytes %d, round %d: the repository that committed has the chunks %v, and a new one %v", c.cache, round, refs, want)
+			}
+		}
+	}
+}
+
+// The manifests of a commit that fails push nothing out of the cache, however
+// often it is tried.
+func TestFailedCommitLeavesCache(t *testing.T) {
+	const arrays, splits = 4, 100
+	ctx := t.Context()
+	st, repo := distantRepo(t, arrays, splits, &icechunk.Options{CacheBytes: 150_000})
+	other, err := repo.WritableSession(ctx, "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := other.SetMetadata(ctx, "/other", int32Array([]uint64{10}, []uint64{1})); err != nil {
+		t.Fatal(err)
+	}
+	if err := other.SetChunk(ctx, "/other", []uint32{3}, int32Bytes(3)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := other.Commit(ctx, "other", nil); err != nil {
+		t.Fatal(err)
+	}
+	read := func() (gets int) {
+		t.Helper()
+		st.log = nil
+		if ref, err := other.ChunkRef(ctx, "/other", []uint32{3}); err != nil || ref == nil {
+			t.Fatalf("the chunk is %v, %v", ref, err)
+		}
+		return st.gets("manifests/")
+	}
+	read()
+
+	s, err := repo.WritableSession(ctx, "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for a := range arrays { // whole new arrays, so that the commit reads nothing
+		if err := s.SetMetadata(ctx, fmt.Sprintf("/w%d", a), int32Array([]uint64{10 * splits}, []uint64{1})); err != nil {
+			t.Fatal(err)
+		}
+		for i := range uint32(10 * splits) {
+			if err := s.SetChunk(ctx, fmt.Sprintf("/w%d", a), []uint32{i}, make([]byte, 40)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	failure := errors.New("connection reset by peer")
+	for range 3 {
+		st.log, st.before = nil, func(n int) error {
+			st.mu.Lock()
+			defer st.mu.Unlock()
+			if r := st.log[n-1]; r.method == "PUT" && strings.HasPrefix(r.key, "snapshots/") {
+				return failure
+			}
+			return nil
+		}
+		if _, err := s.Commit(ctx, "large", nil); !errors.Is(err, failure) {
+			t.Fatalf("a commit whose snapshot cannot be written returns %v", err)
+		}
+		st.before = nil
+	}
+	if n := read(); n != 0 {
+		t.Errorf("after commits that failed, a manifest that was in the cache is read %d times", n)
 	}
 }
