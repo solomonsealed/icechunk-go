@@ -294,3 +294,51 @@ func TestListingsWhileArraysGo(t *testing.T) {
 		}
 	}
 }
+
+// A panic in the body of a loop over chunk refs or keys reaches the caller as
+// it is. It was taken for that of a corrupt manifest (#140).
+func TestLoopPanics(t *testing.T) {
+	ctx := context.Background()
+	repo, err := icechunk.Create(ctx, storage.NewMemory(nil), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := repo.WritableSession(ctx, "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetMetadata(ctx, "/a", int32Array([]uint64{4}, []uint64{1})); err != nil {
+		t.Fatal(err)
+	}
+	for i := range uint32(3) {
+		if err := s.SetChunk(ctx, "/a", []uint32{i}, int32Bytes(1)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.Commit(ctx, "chunks", nil); err != nil {
+		t.Fatal(err)
+	}
+	type mine struct{}
+	for name, loop := range map[string]func(){
+		"ChunkRefs": func() {
+			for range s.ChunkRefs(ctx, "/a") {
+				panic(mine{})
+			}
+		},
+		"WalkKeys": func() {
+			for range s.Store().WalkKeys(ctx, "a/c/2") {
+				panic(mine{})
+			}
+		},
+	} {
+		func() {
+			defer func() {
+				if r := recover(); r != (mine{}) {
+					t.Errorf("%s: the caller recovers %v, not its own panic", name, r)
+				}
+			}()
+			loop()
+			t.Errorf("%s: the loop has no body", name)
+		}()
+	}
+}

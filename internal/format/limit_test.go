@@ -149,6 +149,51 @@ func TestDecompressLimit(t *testing.T) {
 	}
 }
 
+// Without a limit, frames that do not state their size take no more memory than
+// what they hold, whether their headers allow about as much or far more (#143).
+func TestDecompressUnsized(t *testing.T) {
+	random := make([]byte, 2<<20)
+	rand.New(rand.NewSource(1)).Read(random)
+	text := bytes.Repeat([]byte("s3://bucket/prefix/array/c/0/1/2 "), 100_000)
+	var mixed []byte // as chunk refs are: IDs, which do not compress, between what does
+	for i := 0; i < len(random); i += 12 {
+		mixed = append(append(mixed, random[i:min(i+12, len(random))]...), "\x00\x00\x00\x00 12345678"...)
+	}
+	for name, c := range map[string]struct{ data, frame []byte }{
+		"incompressible": {random, streamed(t, random)},
+		"mixed":          {mixed, streamed(t, mixed)},
+		"text":           {text, streamed(t, text)},
+		"small blocks":   {mixed, windowed(t, mixed, 1<<20, 10_000)},
+		"two frames":     {append(text[:len(text):len(text)], mixed...), append(streamed(t, text), streamed(t, mixed)...)},
+	} {
+		least := uint64(math.MaxUint64) // the decoders allocate their own memory at first
+		for range 5 {
+			var out []byte
+			var err error
+			least = min(least, allocated(func() { out, err = Decompress(c.frame, 0) }))
+			if err != nil || !bytes.Equal(out, c.data) {
+				t.Fatalf("%s: %d bytes, %v; want %d", name, len(out), err, len(c.data))
+			}
+		}
+		if size := uint64(len(c.data)); least > size+size/4 {
+			t.Errorf("%s: decoding %d bytes allocated %d", name, size, least)
+		}
+		// Damage is reported as the decoder reports it.
+		d, err := sharedDecoder()
+		if err != nil {
+			t.Fatal(err)
+		}
+		flipped := bytes.Clone(c.frame)
+		flipped[len(flipped)-2] ^= 1 // in the checksum
+		for _, frame := range [][]byte{c.frame[:len(c.frame)/2], c.frame[:len(c.frame)-1], flipped} {
+			_, want := d.DecodeAll(frame, nil)
+			if out, err := Decompress(frame, 0); want == nil || err == nil || err.Error() != want.Error() {
+				t.Errorf("%s, damaged: %d bytes, %v; want %v", name, len(out), err, want)
+			}
+		}
+	}
+}
+
 // Frames that follow one another count together.
 func TestDecompressLimitCountsEveryFrame(t *testing.T) {
 	a, b := bytes.Repeat([]byte("a"), 50_000), bytes.Repeat([]byte("b"), 70_000)

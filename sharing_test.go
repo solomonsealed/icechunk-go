@@ -852,7 +852,8 @@ func TestNodesOfOneVectorReadTwoWays(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, err := s.Nodes(); err != nil || !reflect.DeepEqual(got, want) {
+		byPath := []*Node{want[order[0]], want[order[1]]}
+		if got, err := s.Nodes(); err != nil || !reflect.DeepEqual(got, byPath) {
 			t.Errorf("%s first: Nodes differs (%v)", want[0].Path, err)
 		}
 		got, err := decodeWith(buf, &nodeDecoder{buf: buf, sharer: sharer{sharing: true}})

@@ -379,7 +379,9 @@ func openStorage(loc string) (storage.Storage, error) {
 		bucket, prefix, _ := strings.Cut(bucketPath, "/")
 		cfg := storage.S3Config{
 			Bucket: bucket, Prefix: prefix, Endpoint: endpoint, Region: region,
-			AccessKeyID: env("AWS_ACCESS_KEY_ID"), SecretAccessKey: env("AWS_SECRET_ACCESS_KEY"), SessionToken: env("AWS_SESSION_TOKEN"),
+			// The hosts of GCS and R2 hold no bucket, not even gs://storage/.
+			ForcePathStyle: scheme != "s3",
+			AccessKeyID:    env("AWS_ACCESS_KEY_ID"), SecretAccessKey: env("AWS_SECRET_ACCESS_KEY"), SessionToken: env("AWS_SESSION_TOKEN"),
 		}
 		var o *httpstore.Options
 		if cfg.AccessKeyID == "" {

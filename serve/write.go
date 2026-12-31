@@ -7,6 +7,7 @@ import (
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"strconv"
@@ -41,6 +42,21 @@ func (s *Service) authorized(r *Request) error {
 		return &httpError{401, "missing or invalid bearer token"}
 	}
 	return nil
+}
+
+// body returns the body of a request, which it reads if need be.
+func (r *Request) body(ctx context.Context) ([]byte, error) {
+	if r.ReadBody == nil {
+		return r.Body, nil
+	}
+	b, err := r.ReadBody(ctx)
+	if errors.Is(err, ErrBodyTooLarge) {
+		return nil, &httpError{413, err.Error()}
+	}
+	if err != nil {
+		return nil, badRequest("reading the request body: %v", err)
+	}
+	return b, nil
 }
 
 func decodeJSON(body []byte, v any) error {
@@ -131,6 +147,12 @@ func (s *Service) write(ctx context.Context, r *Request) (*Response, error) {
 	if err := s.authorized(r); err != nil {
 		return nil, err
 	}
+	// Before the session starts, so that what others commit while a slow body
+	// arrives is no conflict.
+	reqBody, err := r.body(ctx)
+	if err != nil {
+		return nil, err
+	}
 	q := r.URL.Query()
 	branch := cmp.Or(q.Get("branch"), s.DefaultRef, "main")
 	path := r.URL.Path
@@ -145,7 +167,7 @@ func (s *Service) write(ctx context.Context, r *Request) (*Response, error) {
 	switch {
 	case r.Method == "POST" && strings.HasPrefix(path, "/arrays/"):
 		var spec arraySpecJSON
-		if err := decodeJSON(r.Body, &spec); err != nil {
+		if err := decodeJSON(reqBody, &spec); err != nil {
 			return nil, err
 		}
 		fill, err := fillFromJSON(spec.DataType, spec.FillValue)
@@ -167,7 +189,7 @@ func (s *Service) write(ctx context.Context, r *Request) (*Response, error) {
 			Shape []uint64 `json:"shape"`
 			Data  []any    `json:"data"`
 		}
-		if err := decodeJSON(r.Body, &body); err != nil {
+		if err := decodeJSON(reqBody, &body); err != nil {
 			return nil, err
 		}
 		target := strings.TrimPrefix(path, "/array/")

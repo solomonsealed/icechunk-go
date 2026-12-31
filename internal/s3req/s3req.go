@@ -74,13 +74,18 @@ func target(c *Config, key string) (base, host, path string, err error) {
 		}
 		basePath := strings.TrimRight(u.Path, "/")
 		// Custom endpoints (R2, MinIO, GCS interop, ...) are addressed
-		// path-style unless the bucket is already part of the host name.
-		if !strings.HasPrefix(u.Host, c.Bucket+".") {
+		// path-style unless the bucket is already part of the host name. A
+		// host that starts with the bucket's name by chance needs
+		// ForcePathStyle.
+		if c.ForcePathStyle || !strings.HasPrefix(u.Host, c.Bucket+".") {
 			basePath += "/" + c.Bucket
 		}
 		return u.Scheme + "://" + u.Host, u.Host, EscapePath(basePath + "/" + objKey), nil
 	}
-	if c.ForcePathStyle {
+	// The certificates of S3 cover one label below the regional host, so that
+	// a bucket with dots in its name has no host of its own over HTTPS. The
+	// AWS SDKs address such a bucket path-style too.
+	if c.ForcePathStyle || strings.Contains(c.Bucket, ".") {
 		host = "s3." + region(c) + ".amazonaws.com"
 		return "https://" + host, host, EscapePath("/" + c.Bucket + "/" + objKey), nil
 	}

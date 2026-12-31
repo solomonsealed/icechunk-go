@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"strings"
 	"sync"
@@ -157,6 +158,9 @@ func stoppingDecoder(limit uint64) (*zstd.Decoder, error) {
 // refusing the input has cost up to about three times the limit.
 func Decompress(src []byte, limit int64) ([]byte, error) {
 	if limit <= 0 {
+		if out := decompressUnsized(src); out != nil {
+			return out, nil
+		}
 		d, err := sharedDecoder()
 		if err != nil {
 			return nil, err
@@ -169,6 +173,52 @@ func Decompress(src []byte, limit int64) ([]byte, error) {
 		return nil, ErrTooLarge
 	}
 	return decompressWithin(src, most, window, ceiling)
+}
+
+// counters are decoders for one stream each, which decode it block by block.
+var counters = sync.Pool{New: func() any {
+	d, _ := zstd.NewReader(nil, zstd.WithDecoderConcurrency(1)) // fails only for bad options
+	return d
+}}
+
+// decompressUnsized decodes frames that do not state what they decode to, as
+// icechunk wrote them before 2.3.0, into a destination of the size that it
+// takes. Given none, the decoder grows its own by a quarter at a time, and
+// allocates more than five times what it returns. That is still best for
+// small input, and it says what is wrong with damaged input: the result is
+// nil for both, and for frames that do state their size.
+func decompressUnsized(src []byte) []byte {
+	var h zstd.Header
+	if h.Decode(src) != nil || h.HasFCS {
+		return nil
+	}
+	size, window, _ := decodedBound(src, math.MaxInt64)
+	if size < 8*maxBlockSize {
+		return nil
+	}
+	// zstd compresses a block only if that makes it smaller, so there is more
+	// to come than src has. If the headers allow no more than twice that, their
+	// word is good enough. They can allow far more than there is, because some
+	// levels make many small blocks. Then src is decoded once to count, which
+	// takes about as long as growing a destination does.
+	if size > 2*uint64(len(src)) {
+		d := counters.Get().(*zstd.Decoder)
+		defer counters.Put(d)
+		defer d.Reset(nil)
+		if d.Reset(bytes.NewReader(src)) != nil {
+			return nil
+		}
+		n, err := d.WriteTo(io.Discard)
+		if err != nil {
+			return nil
+		}
+		size = uint64(n)
+	}
+	out, err := decompressWithin(src, size, window, size)
+	if err != nil {
+		return nil
+	}
+	return out
 }
 
 // decompressWithin decodes src into no more than ceiling bytes. Its headers
