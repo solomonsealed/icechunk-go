@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"time"
 
 	"github.com/solomonsealed/icechunk-go/storage"
 )
@@ -39,6 +40,9 @@ type inflightLoad struct {
 	done chan struct{}
 	val  any
 	err  error
+	// abandoned is whether the load failed because its caller gave up, which
+	// says nothing to the others that wait for it.
+	abandoned bool
 }
 
 // New returns a cache that holds values of at most budget bytes in total.
@@ -77,8 +81,7 @@ func (c *Cache[K]) tryGet(ctx context.Context, key K, load func() (any, int64, e
 		c.mu.Unlock()
 		select {
 		case <-fl.done:
-			ctxErr := errors.Is(fl.err, context.Canceled) || errors.Is(fl.err, context.DeadlineExceeded)
-			if ctxErr && ctx.Err() == nil {
+			if fl.abandoned && ctx.Err() == nil {
 				return nil, nil, true
 			}
 			return fl.val, fl.err, false
@@ -91,7 +94,9 @@ func (c *Cache[K]) tryGet(ctx context.Context, key K, load func() (any, int64, e
 	c.mu.Unlock()
 
 	val, size, err := load()
-	fl.val, fl.err = val, err
+	// An error alone doesn't tell: the timeout of an http.Client is a
+	// context.DeadlineExceeded too, and holds for the others as well.
+	fl.val, fl.err, fl.abandoned = val, err, err != nil && (ended(ctx) || errors.Is(err, context.Canceled))
 
 	c.mu.Lock()
 	delete(c.inflight, ik)
@@ -110,4 +115,12 @@ func (c *Cache[K]) tryGet(ctx context.Context, key K, load func() (any, int64, e
 	c.mu.Unlock()
 	close(fl.done)
 	return val, err, false
+}
+
+// ended reports whether a context is over. Its deadline counts from the moment
+// it passes: a connection that has the same one can fail just before ctx.Err
+// changes.
+func ended(ctx context.Context) bool {
+	deadline, ok := ctx.Deadline()
+	return ctx.Err() != nil || ok && !time.Now().Before(deadline)
 }
