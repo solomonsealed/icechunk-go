@@ -5,7 +5,7 @@ go 1.26.0
 require (
 	cloud.google.com/go/storage v1.71.1
 	github.com/googleapis/gax-go/v2 v2.27.0
-	github.com/solomonsealed/icechunk-go v0.4.0
+	github.com/solomonsealed/icechunk-go v0.4.1-0.20261231170850-ff8095589abf
 	golang.org/x/oauth2 v0.38.0
 	google.golang.org/api v0.317.0
 )
