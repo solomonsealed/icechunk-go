@@ -2,7 +2,12 @@ package cache
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/solomonsealed/icechunk-go/storage"
@@ -71,5 +76,64 @@ func TestCacheRetriesAfterLoaderCancellation(t *testing.T) {
 	close(release)
 	if v := <-got; v != "fresh" {
 		t.Errorf("waiter got %v, want its own successful load", v)
+	}
+}
+
+// Callers that wait for a load share its failure, also the timeout of an HTTP
+// client, which looks like the end of a context. Each used to load again, one
+// after another, and to wait for the timeout again. Only if the first caller
+// itself gave up, or ran out of time, does another one load.
+func TestCacheSharesFailures(t *testing.T) {
+	timeout := fmt.Errorf("Get \"https://example.com/manifest\": %w (Client.Timeout exceeded while awaiting headers)", context.DeadlineExceeded)
+	for _, tc := range []struct {
+		name  string
+		limit time.Duration // of the first caller, whose load fails after a second
+		err   error         // nil: what its context says
+		loads int64
+	}{
+		{"client timeout", 0, timeout, 1},
+		{"client timeout, and a later deadline", time.Hour, timeout, 1},
+		{"storage error", 0, errors.New("503 Service Unavailable"), 1},
+		{"deadline", time.Second, nil, 2},
+		{"deadline, seen by the connection first", time.Second, timeout, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx := t.Context()
+				if tc.limit > 0 {
+					var cancel context.CancelFunc
+					ctx, cancel = context.WithTimeout(ctx, tc.limit)
+					defer cancel()
+				}
+				c := New[string](1 << 20)
+				var loads atomic.Int64
+				go c.Get(ctx, "manifest", func() (any, int64, error) {
+					loads.Add(1)
+					time.Sleep(time.Second)
+					if tc.err == nil {
+						<-ctx.Done()
+						return nil, 0, ctx.Err()
+					}
+					return nil, 0, tc.err
+				})
+				synctest.Wait()
+				var wg sync.WaitGroup
+				for range 15 {
+					wg.Go(func() {
+						v, err := c.Get(t.Context(), "manifest", func() (any, int64, error) {
+							loads.Add(1)
+							return "fresh", 1, nil
+						})
+						if tc.loads == 1 && err != tc.err || tc.loads == 2 && v != "fresh" {
+							t.Errorf("a caller that waited got %v, %v", v, err)
+						}
+					})
+				}
+				wg.Wait()
+				if n := loads.Load(); n != tc.loads {
+					t.Errorf("%d loads, want %d", n, tc.loads)
+				}
+			})
+		})
 	}
 }
