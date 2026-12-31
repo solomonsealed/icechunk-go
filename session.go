@@ -67,7 +67,18 @@ func (s *Session) Node(path string) (*Node, error) { return s.node(path) }
 func (s *Session) Nodes() ([]*Node, error) { return s.nodes() }
 
 func (s *Session) arrayNode(path string) (*Node, error) {
-	n, err := s.node(path)
+	path, err := normalizePath(path)
+	if err != nil {
+		return nil, err
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.arrayNodeLocked(path)
+}
+
+// arrayNodeLocked is arrayNode, for callers holding s.mu, with path normalized.
+func (s *Session) arrayNodeLocked(path string) (*Node, error) {
+	n, err := s.nodeLocked(path)
 	if err != nil {
 		return nil, err
 	}
@@ -80,18 +91,32 @@ func (s *Session) arrayNode(path string) (*Node, error) {
 // ChunkRef returns the reference for the chunk at coords of the array at
 // path, or nil if that chunk was never written (readers use the fill value).
 func (s *Session) ChunkRef(ctx context.Context, path string, coords []uint32) (*ChunkRef, error) {
-	n, err := s.arrayNode(path)
-	if err != nil {
-		return nil, err
-	}
-	return s.chunkRef(ctx, n, coords)
+	_, ref, err := s.lookupChunk(ctx, path, coords)
+	return ref, err
 }
 
-func (s *Session) chunkRef(ctx context.Context, n *Node, coords []uint32) (*ChunkRef, error) {
-	if ref, edited := s.sessionChunk(n, coords); edited {
-		return ref, nil
+// lookupChunk returns the array at path and the reference for its chunk at
+// coords, nil if that was never written. The array and the session's edit of
+// the chunk are read under one hold of the lock. With a commit in between, the
+// array would lack the manifests that the commit wrote, and the session the
+// edits that it held until then.
+func (s *Session) lookupChunk(ctx context.Context, path string, coords []uint32) (*Node, *ChunkRef, error) {
+	path, err := normalizePath(path)
+	if err != nil {
+		return nil, nil, err
 	}
-	return s.storedChunkRef(ctx, n, coords)
+	s.mu.RLock()
+	n, err := s.arrayNodeLocked(path)
+	var ref *ChunkRef
+	edited := false
+	if err == nil {
+		ref, edited = s.sessionChunkLocked(n, coords)
+	}
+	s.mu.RUnlock()
+	if err == nil && !edited {
+		ref, err = s.storedChunkRef(ctx, n, coords)
+	}
+	return n, ref, err
 }
 
 // storedChunkRef looks a chunk up in the manifests of n, leaving out the
@@ -129,11 +154,7 @@ func (s *Session) GetChunk(ctx context.Context, path string, coords []uint32) (d
 // GetChunkRange returns length encoded bytes of a chunk starting at offset
 // (length < 0 reads to the end). ok is false when the chunk was never written.
 func (s *Session) GetChunkRange(ctx context.Context, path string, coords []uint32, offset, length int64) ([]byte, bool, error) {
-	n, err := s.arrayNode(path)
-	if err != nil {
-		return nil, false, err
-	}
-	ref, err := s.chunkRef(ctx, n, coords)
+	n, ref, err := s.lookupChunk(ctx, path, coords)
 	if err != nil || ref == nil {
 		return nil, false, err
 	}
@@ -157,15 +178,22 @@ func (s *Session) ChunkRefs(ctx context.Context, path string) iter.Seq2[ChunkEnt
 // leading coordinates are lead.
 func (s *Session) chunkRefs(ctx context.Context, path string, lead []uint32) iter.Seq2[ChunkEntry, error] {
 	return func(yield func(ChunkEntry, error) bool) {
-		n, err := s.arrayNode(path)
+		path, err := normalizePath(path)
 		if err != nil {
 			yield(ChunkEntry{}, err)
 			return
 		}
 		// Session edits replace what the manifests hold for those chunks.
+		// They are read together with the array, as in lookupChunk.
 		var edits map[string]chunkEntry
 		isNew := false
 		s.mu.RLock()
+		n, err := s.arrayNodeLocked(path)
+		if err != nil {
+			s.mu.RUnlock()
+			yield(ChunkEntry{}, err)
+			return
+		}
 		if s.cs != nil {
 			edits = make(map[string]chunkEntry, len(s.cs.chunks[n.ID]))
 			for k, e := range s.cs.chunks[n.ID] {

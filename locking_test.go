@@ -1,8 +1,11 @@
 package icechunk
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -128,4 +131,80 @@ func TestWritesInsideIterators(t *testing.T) {
 		}
 		return nil
 	})
+}
+
+// A commit moves the session's edits into its new snapshot. A read while that
+// happens has to find a chunk in one or the other. Reads that looked the array up
+// before the commit and the edits after it found the old value, or none (#113).
+func TestReadsDuringCommit(t *testing.T) {
+	ctx := context.Background()
+	r, _, base := flagRepo(t)
+	for range 20 {
+		if err := r.ResetBranch(ctx, "main", base); err != nil {
+			t.Fatal(err)
+		}
+		s := flagSession(t, r)
+		st := s.Store()
+		for i := range uint32(2) { // base has chunk 0 with zeros, and no chunk 1
+			if err := s.SetChunk(ctx, "/x", []uint32{i}, bytes.Repeat([]byte{9}, 8)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		key := func(i uint32) string { return fmt.Sprintf("x/c/%d", i) }
+		// Each reports whether it finds the session's value of chunk i.
+		reads := map[string]func(i uint32) (bool, error){
+			"Session.ChunkRef": func(i uint32) (bool, error) {
+				ref, err := s.ChunkRef(ctx, "/x", []uint32{i})
+				return ref != nil && ref.Inline[0] == 9, err
+			},
+			"Session.GetChunk": func(i uint32) (bool, error) {
+				data, ok, err := s.GetChunk(ctx, "/x", []uint32{i})
+				return ok && data[0] == 9, err
+			},
+			"Session.ChunkRefs": func(i uint32) (bool, error) {
+				for e, err := range s.ChunkRefs(ctx, "/x") {
+					if err != nil {
+						return false, err
+					}
+					if e.Coords[0] == i {
+						return e.Ref.Inline[0] == 9, nil
+					}
+				}
+				return false, nil
+			},
+			"Store.Get": func(i uint32) (bool, error) {
+				data, err := st.Get(ctx, key(i))
+				return err == nil && data[0] == 9, err
+			},
+			"Store.Exists": func(i uint32) (bool, error) { return st.Exists(ctx, key(i)) },
+			"Store.Size": func(i uint32) (bool, error) {
+				n, err := st.Size(ctx, key(i))
+				return n == 8, err
+			},
+		}
+		var done atomic.Bool
+		var started, running sync.WaitGroup
+		for name, read := range reads {
+			started.Add(1)
+			running.Go(func() {
+				for n := uint32(0); !done.Load(); n++ {
+					ok, err := read(n % 2)
+					if n == 0 {
+						started.Done()
+					}
+					if !ok {
+						t.Errorf("%s lost chunk %d during a commit: %v", name, n%2, err)
+						return
+					}
+				}
+			})
+		}
+		started.Wait()
+		_, err := s.Commit(ctx, "chunks", nil)
+		done.Store(true)
+		running.Wait()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
 }
