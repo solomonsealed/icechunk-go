@@ -134,7 +134,8 @@ func (l *Local) Get(ctx context.Context, key string, opts *GetOptions) ([]byte, 
 	return buf, nil
 }
 
-// List implements Lister.
+// List implements Lister. It reads only the directories that can hold keys
+// with the prefix.
 func (l *Local) List(ctx context.Context, prefix string) ([]string, error) {
 	var keys []string
 	err := filepath.WalkDir(l.root, func(p string, d fs.DirEntry, err error) error {
@@ -144,14 +145,19 @@ func (l *Local) List(ctx context.Context, prefix string) ([]string, error) {
 			}
 			return err
 		}
-		if d.IsDir() {
-			return nil
-		}
 		rel, err := filepath.Rel(l.root, p)
 		if err != nil {
 			return err
 		}
 		key := filepath.ToSlash(rel)
+		if d.IsDir() {
+			// The keys below a directory start with its own and a slash.
+			dir := key + "/"
+			if key != "." && !strings.HasPrefix(dir, prefix) && !strings.HasPrefix(prefix, dir) {
+				return fs.SkipDir
+			}
+			return nil
+		}
 		if strings.HasPrefix(key, prefix) {
 			keys = append(keys, key)
 		}
