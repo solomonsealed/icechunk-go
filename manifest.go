@@ -172,38 +172,57 @@ func (m *Manifest) forEach(node NodeID, fn func(coords []uint32, ref *ChunkRef) 
 
 // forEachUnder is forEach for the chunks whose first coordinates are lead,
 // which it finds by binary search: refs are sorted by their coordinates.
-func (m *Manifest) forEachUnder(node NodeID, lead []uint32, fn func(coords []uint32, ref *ChunkRef) error) (err error) {
-	defer recoverFormat(&err)
-	am, ok := m.arrayManifest(node)
-	if !ok {
-		return nil
+func (m *Manifest) forEachUnder(node NodeID, lead []uint32, fn func(coords []uint32, ref *ChunkRef) error) error {
+	am, i, err := m.firstUnder(node, lead)
+	if err != nil || am == nil {
+		return err
 	}
-	var cr fbs.ChunkRef
-	first := 0
-	if len(lead) > 0 {
-		first = sort.Search(am.RefsLength(), func(i int) bool {
-			am.Refs(&cr, i)
-			return compareLead(&cr, lead) >= 0
-		})
-	}
-	for i := first; i < am.RefsLength(); i++ {
-		am.Refs(&cr, i)
-		if compareLead(&cr, lead) > 0 {
-			break
-		}
-		coords := make([]uint32, vecLen(cr.IndexLength(), m.buf))
-		for j := range coords {
-			coords[j] = cr.Index(j)
-		}
-		ref, err := m.decodeRef(&cr)
-		if err != nil {
+	for ; ; i++ {
+		coords, ref, err := m.refUnder(am, i, lead)
+		if err != nil || ref == nil {
 			return err
 		}
+		// Outside recoverFormat, because fn can be the body of a caller's loop.
+		// If that panics, the file is not to blame.
 		if err := fn(coords, ref); err != nil {
 			return err
 		}
 	}
-	return nil
+}
+
+// firstUnder returns the refs of node, nil if it has none in m, and the index
+// of the first whose coordinates begin with lead, if any do.
+func (m *Manifest) firstUnder(node NodeID, lead []uint32) (am *fbs.ArrayManifest, first int, err error) {
+	defer recoverFormat(&err)
+	am, ok := m.arrayManifest(node)
+	if !ok || len(lead) == 0 {
+		return am, 0, nil
+	}
+	var cr fbs.ChunkRef
+	return am, sort.Search(am.RefsLength(), func(i int) bool {
+		am.Refs(&cr, i)
+		return compareLead(&cr, lead) >= 0
+	}), nil
+}
+
+// refUnder decodes ref i of am. The result is nil past the last one whose
+// coordinates begin with lead.
+func (m *Manifest) refUnder(am *fbs.ArrayManifest, i int, lead []uint32) (coords []uint32, ref *ChunkRef, err error) {
+	defer recoverFormat(&err)
+	var cr fbs.ChunkRef
+	if i >= am.RefsLength() {
+		return nil, nil, nil
+	}
+	am.Refs(&cr, i)
+	if compareLead(&cr, lead) > 0 {
+		return nil, nil, nil
+	}
+	coords = make([]uint32, vecLen(cr.IndexLength(), m.buf))
+	for j := range coords {
+		coords[j] = cr.Index(j)
+	}
+	ref, err = m.decodeRef(&cr)
+	return coords, ref, err
 }
 
 func (m *Manifest) decodeRef(cr *fbs.ChunkRef) (*ChunkRef, error) {
