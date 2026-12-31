@@ -226,10 +226,10 @@ and either can append to a repository the other wrote.
   nodes and the attributes given to `CreateGroup`, the locations and ETags of
   virtual chunks and the patterns of split rules. Any other is refused with
   `ErrNotUTF8` before anything is stored. icechunk-python opens no metadata
-  file that holds one, so a single commit message would shut it out of the
-  repository. Strings that are UTF-8 are stored as they are, also empty ones
-  and those with control characters. Only a key inside a metadata value
-  cannot hold a zero byte, which ends keys in FlexBuffers.
+  file with such a message, name or path, so a single commit message would
+  shut it out of the repository. Strings that are UTF-8 are stored as they
+  are, also empty ones and those with control characters. Only a key inside a
+  metadata value cannot hold a zero byte, which ends keys in FlexBuffers.
 - Branches and tags: create, reset and delete, honouring the repository's
   status and feature flags. The ops log and everything else in the repo info
   file are carried over byte-for-byte. `ResetBranchFrom` resets a branch

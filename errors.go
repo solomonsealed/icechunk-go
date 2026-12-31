@@ -38,9 +38,9 @@ var (
 	// message, a key or value of its metadata, the name of a branch or tag,
 	// the path or zarr.json of a node, an attribute given to CreateGroup, the
 	// location or ETag of a virtual chunk, or a pattern of a split rule.
-	// Nothing is stored then. Upstream opens no metadata file that holds such
-	// a string, so a single commit message would shut it out of the whole
-	// repository. Repositories that hold one can still be read.
+	// Nothing is stored then. Upstream opens no metadata file with such a
+	// message, name or path, so a single commit message would shut it out of
+	// the whole repository. Repositories that hold one can still be read.
 	ErrNotUTF8 = errors.New("icechunk: not valid UTF-8")
 	// ErrNoVirtualContainer means a virtual chunk's location matches none of
 	// the configured virtual chunk containers.
