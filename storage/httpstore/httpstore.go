@@ -14,6 +14,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/solomonsealed/icechunk-go/internal/s3req"
@@ -22,7 +23,10 @@ import (
 
 // Options configures HTTP access.
 type Options struct {
-	// Client defaults to http.DefaultClient.
+	// Client defaults to http.DefaultClient, which keeps 100 idle
+	// connections to a host here and not 2, since arrays read 16 chunks at a
+	// time. If the program has replaced its transport or
+	// http.DefaultTransport, the default client is used as it is.
 	Client *http.Client
 	// Header is added to every request (e.g. an Authorization token).
 	Header http.Header
@@ -36,8 +40,24 @@ func (o *Options) client() *http.Client {
 	if o != nil && o.Client != nil {
 		return o.Client
 	}
+	if http.DefaultClient.Transport == nil && http.DefaultTransport == http.RoundTripper(netTransport) && netTransport.MaxIdleConnsPerHost == 0 {
+		c := *http.DefaultClient
+		c.Transport = pooledTransport()
+		return &c
+	}
 	return http.DefaultClient
 }
+
+// netTransport is net/http's own default transport.
+var netTransport, _ = http.DefaultTransport.(*http.Transport)
+
+// pooledTransport is netTransport with room for the connections of
+// concurrent reads. Its IdleConnTimeout closes those that are not used.
+var pooledTransport = sync.OnceValue(func() *http.Transport {
+	t := netTransport.Clone()
+	t.MaxIdleConns, t.MaxIdleConnsPerHost = 0, 100
+	return t
+})
 
 type response struct {
 	status             int

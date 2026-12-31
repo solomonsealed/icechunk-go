@@ -6,10 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -116,6 +120,53 @@ func TestTierAndMetadata(t *testing.T) {
 type transportFunc func(*http.Request) (*http.Response, error)
 
 func (f transportFunc) Do(req *http.Request) (*http.Response, error) { return f(req) }
+
+// Readers that read together and then decode together keep the connections
+// that they need, unless the options have a transport of their own.
+func TestConnectionsAreKept(t *testing.T) {
+	const readers, rounds = 16, 5
+	var conns, own atomic.Int64
+	var arrived sync.WaitGroup // of the requests of a round, so that each takes a connection
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		arrived.Done()
+		arrived.Wait()
+		w.Write([]byte("0123456789"))
+	}))
+	srv.Config.ConnState = func(_ net.Conn, s http.ConnState) {
+		if s == http.StateNew {
+			conns.Add(1)
+		}
+	}
+	srv.Start()
+	defer srv.Close()
+	cfg := azurestore.Config{Account: "account", Container: "data", Endpoint: srv.URL, Anonymous: true}
+	read := func(opts *azblob.ClientOptions) {
+		st := newStore(t, cfg, opts)
+		for range rounds {
+			arrived.Add(readers)
+			var wg sync.WaitGroup
+			for range readers {
+				wg.Go(func() {
+					if _, err := st.Get(t.Context(), "x", nil); err != nil {
+						t.Error(err)
+					}
+				})
+			}
+			wg.Wait()
+		}
+	}
+	read(nil)
+	if n := conns.Load(); n > readers {
+		t.Errorf("%d readers opened %d connections in %d rounds", readers, n, rounds)
+	}
+	read(&azblob.ClientOptions{ClientOptions: azcore.ClientOptions{Transport: transportFunc(func(req *http.Request) (*http.Response, error) {
+		own.Add(1)
+		return http.DefaultClient.Do(req)
+	})}})
+	if n := own.Load(); n != readers*rounds {
+		t.Errorf("%d of %d requests went through the transport of the options", n, readers*rounds)
+	}
+}
 
 func TestConditionalWriteReadBack(t *testing.T) {
 	cfg, _ := emulator(t)
