@@ -2,11 +2,14 @@ package gcsstore_test
 
 import (
 	"context"
+	"crypto/md5"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -161,6 +164,53 @@ func TestRetries(t *testing.T) {
 	defer mu.Unlock()
 	if requests != 3 {
 		t.Errorf("%d requests, want 3", requests)
+	}
+}
+
+// A read with a storage.LastRead has GCS send the object only if its content is
+// another. GetVersion returns the generation of the last write whatever it wrote.
+func TestUnchangedObjectIsNotSent(t *testing.T) {
+	content, generation := "one", 1
+	var answers []int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		etag := fmt.Sprintf(`"%x"`, md5.Sum([]byte(content)))
+		w.Header().Set("ETag", etag)
+		w.Header().Set("X-Goog-Generation", strconv.Itoa(generation))
+		if r.Header.Get("If-None-Match") == etag {
+			answers = append(answers, 304)
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		answers = append(answers, 200)
+		w.Write([]byte(content))
+	}))
+	defer srv.Close()
+	ctx := storage.WithLastRead(context.Background(), &storage.LastRead{})
+	st, err := gcsstore.New(ctx, gcsstore.Config{Bucket: "b", Anonymous: true}, option.WithEndpoint(srv.URL+"/storage/v1/"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		content string
+		answers []int
+	}{
+		{"one", []int{200, 304, 200}},
+		{"two", []int{200, 304, 200}},
+		{"two", []int{304, 304, 200}}, // written again
+	} {
+		content, answers = c.content, nil
+		for range 2 {
+			if data, err := st.Get(ctx, "k", nil); err != nil || string(data) != content {
+				t.Errorf("Get = %q, %v, want %q", data, err, content)
+			}
+		}
+		if data, v, err := st.GetVersion(ctx, "k"); err != nil || string(data) != content || v != strconv.Itoa(generation) {
+			t.Errorf("GetVersion = %q, %q, %v, want %q, %d", data, v, err, content, generation)
+		}
+		if !slices.Equal(answers, c.answers) {
+			t.Errorf("generation %d: answers %d, want %d", generation, answers, c.answers)
+		}
+		generation++
 	}
 }
 

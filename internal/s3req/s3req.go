@@ -135,6 +135,15 @@ func GetURL(url string, opts *storage.GetOptions) (Request, error) {
 	return r, nil
 }
 
+// IfNoneMatch returns r for an object only if it has another ETag than etag, or
+// as it is if etag is "". The signature of r does not cover the header.
+func (r Request) IfNoneMatch(etag string) Request {
+	if etag != "" && r.Header != nil {
+		r.Header["if-none-match"] = etag
+	}
+	return r
+}
+
 // List builds a ListObjectsV2 request for keys under prefix (relative to
 // Prefix), continuing from token when non-empty.
 func List(c *Config, prefix, token string, now time.Time) (Request, error) {
@@ -400,6 +409,8 @@ func CheckStatus(key string, status int, body []byte, notFound []int) ([]byte, e
 		return nil, fmt.Errorf("%w: %s", storage.ErrNotFound, key)
 	case status == 412:
 		return nil, fmt.Errorf("%w: %s", storage.ErrPreconditionFailed, key)
+	case status == 304:
+		return nil, fmt.Errorf("%w: %s", storage.ErrNotModified, key)
 	case status == 200 || status == 206:
 		return body, nil
 	}
@@ -428,6 +439,27 @@ func CheckConditions(key string, opts *storage.GetOptions, etag, lastModified st
 		}
 	}
 	return nil
+}
+
+// Version returns the version of an object on a plain HTTP server (see
+// storage.Object), from the headers of an answer: its ETag, or "" if the object
+// could change and keep it. A weak ETag may stand for other bytes. So may a
+// strong one of a server such as nginx, which makes it of the size of the file
+// and the second of the last write, until that second is over. File systems that
+// keep times to two seconds need two. (RFC 9110, section 8.8.2.2, has this rule
+// for Last-Modified.)
+func Version(etag, lastModified, date string) string {
+	if strings.HasPrefix(etag, "W/") {
+		return ""
+	}
+	if lastModified != "" {
+		changed, err1 := time.Parse(httpTimeFormat, lastModified)
+		now, err2 := time.Parse(httpTimeFormat, date)
+		if err1 != nil || err2 != nil || now.Sub(changed) < 2*time.Second {
+			return ""
+		}
+	}
+	return etag
 }
 
 func stripETag(s string) string {

@@ -144,7 +144,10 @@ func checkStatus(o *Options, key string, resp response, opts *storage.GetOptions
 
 // HTTP reads objects at baseURL/key with plain GET requests. A server that
 // ignores Range sends the object from its start, which makes the read of a
-// range slower, but it takes no more memory.
+// range slower, but it takes no more memory. An object that is read again (see
+// storage.LastRead) is sent again unless the server gave it a strong ETag, two
+// seconds or more after it was written: some servers make their ETags of the
+// size and the second of the last write, which the next write can share.
 type HTTP struct {
 	base string
 	opts *Options
@@ -157,15 +160,21 @@ func New(baseURL string, opts *Options) *HTTP {
 
 // Get implements storage.Storage.
 func (h *HTTP) Get(ctx context.Context, key string, opts *storage.GetOptions) ([]byte, error) {
+	obj, err := storage.ReadIfChanged(ctx, h, key, opts, h.get)
+	return obj.Data, err
+}
+
+func (h *HTTP) get(ctx context.Context, key string, opts *storage.GetOptions, last storage.Object) (storage.Object, error) {
 	r, err := s3req.GetURL(h.base+"/"+s3req.EscapePath(key), opts)
 	if err != nil {
-		return nil, fmt.Errorf("httpstore: GET %s: %w", key, err)
+		return storage.Object{}, fmt.Errorf("httpstore: GET %s: %w", key, err)
 	}
-	resp, err := do(ctx, h.opts, request(r), nil)
+	resp, err := do(ctx, h.opts, request(r.IfNoneMatch(last.Version)), nil)
 	if err != nil {
-		return nil, err
+		return storage.Object{}, err
 	}
-	return checkStatus(h.opts, key, resp, opts)
+	data, err := checkStatus(h.opts, key, resp, opts)
+	return storage.Object{Data: data, Version: s3req.Version(resp.etag, resp.lastModified, resp.header.Get("Date"))}, err
 }
 
 // S3 reads from an S3-compatible bucket, signing requests with SigV4.
@@ -179,11 +188,20 @@ func NewS3(cfg storage.S3Config, opts *Options) *S3 { return &S3{cfg: cfg, opts:
 
 // Get implements storage.Storage.
 func (s *S3) Get(ctx context.Context, key string, opts *storage.GetOptions) ([]byte, error) {
-	resp, err := do(ctx, s.opts, func() (s3req.Request, error) { return s3req.Get(&s.cfg, key, opts, time.Now()) }, nil)
+	obj, err := storage.ReadIfChanged(ctx, s, key, opts, s.get)
+	return obj.Data, err
+}
+
+func (s *S3) get(ctx context.Context, key string, opts *storage.GetOptions, last storage.Object) (storage.Object, error) {
+	resp, err := do(ctx, s.opts, func() (s3req.Request, error) {
+		r, err := s3req.Get(&s.cfg, key, opts, time.Now())
+		return r.IfNoneMatch(last.Version), err
+	}, nil)
 	if err != nil {
-		return nil, err
+		return storage.Object{}, err
 	}
-	return checkStatus(s.opts, key, resp, opts)
+	data, err := checkStatus(s.opts, key, resp, opts)
+	return storage.Object{Data: data, Version: resp.etag}, err
 }
 
 // List implements storage.Lister using ListObjectsV2.
@@ -214,18 +232,14 @@ func (s *S3) List(ctx context.Context, prefix string) ([]string, error) {
 
 // GetVersion implements storage.Writer: the version is the object's ETag.
 func (s *S3) GetVersion(ctx context.Context, key string) ([]byte, string, error) {
-	resp, err := do(ctx, s.opts, func() (s3req.Request, error) { return s3req.Get(&s.cfg, key, nil, time.Now()) }, nil)
+	obj, err := storage.ReadIfChanged(ctx, s, key, nil, s.get)
 	if err != nil {
 		return nil, "", err
 	}
-	data, err := checkStatus(s.opts, key, resp, nil)
-	if err != nil {
-		return nil, "", err
-	}
-	if resp.etag == "" {
+	if obj.Version == "" {
 		return nil, "", fmt.Errorf("httpstore: %s: response has no ETag; conditional writes are impossible", key)
 	}
-	return data, strings.Trim(strings.TrimPrefix(resp.etag, "W/"), `"`), nil
+	return obj.Data, strings.Trim(strings.TrimPrefix(obj.Version, "W/"), `"`), nil
 }
 
 // Put implements storage.Writer with PutObject, using If-Match and

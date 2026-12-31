@@ -144,7 +144,7 @@ func (r *Repository) diffLogs(ctx context.Context, from, to Version) (fromID, to
 	} else {
 		// One repo info file resolves both versions and holds the history
 		// between them, with what expiration pruned.
-		raw, err := r.storage.Get(r.req(ctx), repoInfoPath, nil)
+		raw, err := r.storage.Get(r.repoInfoReq(ctx), repoInfoPath, nil)
 		if err != nil {
 			if isNotFound(err) {
 				err = ErrRepositoryNotFound
@@ -153,6 +153,7 @@ func (r *Repository) diffLogs(ctx context.Context, from, to Version) (fromID, to
 		}
 		_, doc, _, err := decodeRepoDoc(raw, false, r.opts.MaxMetadataSize)
 		if err != nil {
+			r.repoInfoRead.Reset()
 			return fromID, toID, nil, fmt.Errorf("icechunk: parsing repo info: %w", err)
 		}
 		if fromID, err = doc.resolve(from); err != nil {
