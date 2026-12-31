@@ -15,9 +15,13 @@ type S3Config struct {
 	Region string
 	// Endpoint overrides the AWS endpoint, e.g.
 	// "https://<account>.r2.cloudflarestorage.com" or "http://localhost:9000".
-	// Custom endpoints are always addressed path-style.
+	// Custom endpoints are addressed path-style, unless the host name starts
+	// with the bucket's name and a dot: the bucket is then taken to be part of
+	// it ("https://bucket.s3.example.com"). ForcePathStyle prevents that.
 	Endpoint string
-	// ForcePathStyle addresses AWS buckets as s3.<region>.amazonaws.com/<bucket>.
+	// ForcePathStyle addresses buckets path-style, as
+	// s3.<region>.amazonaws.com/<bucket>. Buckets on AWS with a dot in their
+	// name always are, since no certificate covers their host names.
 	ForcePathStyle bool
 	// Anonymous sends unsigned requests (public buckets). Requests are also
 	// unsigned when AccessKeyID is empty.
