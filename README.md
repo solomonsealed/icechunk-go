@@ -141,7 +141,8 @@ and either can append to a repository the other wrote.
   a caller can stop early with bounded memory. `Session.FS`, also a Go
   addition, makes a read-only session's snapshot an `io/fs` file system of
   those keys, for `fs.WalkDir`, `http.FileServerFS` or zarr-go's
-  `FSStore`; its files read chunks by range. `icezarr.NewStore` makes a
+  `FSStore`; its files read chunks by range, and read ahead in a chunk that
+  is read in order. `icezarr.NewStore` makes a
   session a zarr-go store, as icechunk-python's `session.store` is a
   zarr-python store, so zarr-go's own `OpenArray`, `CreateArray`, groups,
   `Append`, `Resize` and `SetAttributes` work on a repository. Creating a
