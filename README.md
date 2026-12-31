@@ -385,7 +385,8 @@ Splitting bounds what each commit rewrites. Committing the 10,000 chunks of
 a 100 × 100 chunk grid one at a time writes 1.05 GB of manifests unsplit
 (the last one 211 KB, about 21 bytes per chunk reference), 287 MB with
 64 × 64 splits and 26 MB with 16 × 16 splits, whose manifests stay under
-5.5 KB.
+5.5 KB. A commit reads and writes up to `Options.Concurrency` (16) manifests at
+a time.
 
 `Repository` is safe for concurrent use and meant to be long-lived. It caches
 decoded snapshots and manifests (256 MiB by default). Manifests are searched

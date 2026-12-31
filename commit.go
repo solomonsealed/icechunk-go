@@ -466,9 +466,14 @@ type commitPlan struct {
 	parsed    *Snapshot
 	flushedAt uint64
 	txLog     []byte
-	manifests map[ManifestID][]byte
-	// manifestPaths holds the path of the array each manifest is for.
-	manifestPaths map[ManifestID]string
+	manifests []manifestFile
+}
+
+// manifestFile is a manifest of the array at path.
+type manifestFile struct {
+	id   ManifestID
+	path string
+	data []byte // the file of a new one
 }
 
 // Commit writes the session's changes as a new snapshot and moves the
@@ -586,17 +591,8 @@ func (s *Session) commit(ctx context.Context, message string, opts *CommitOption
 		if err != nil {
 			return SnapshotID{}, err
 		}
-		ws := s.repo.writeSettings()
-		for id, data := range plan.manifests {
-			if _, err := w.Put(s.repo.reqArray(ctx, plan.manifestPaths[id]), manifestsPrefix+id.String(), data, ws.file(fileTypeManifest)); err != nil {
-				return SnapshotID{}, fmt.Errorf("icechunk: writing manifest: %w", err)
-			}
-		}
-		if _, err := w.Put(s.repo.req(ctx), "transactions/"+plan.id.String(), plan.txLog, ws.file(fileTypeTransactionLog)); err != nil {
-			return SnapshotID{}, fmt.Errorf("icechunk: writing transaction log: %w", err)
-		}
-		if _, err := w.Put(s.repo.req(ctx), snapshotsPrefix+plan.id.String(), plan.snapshot, ws.file(fileTypeSnapshot)); err != nil {
-			return SnapshotID{}, fmt.Errorf("icechunk: writing snapshot: %w", err)
+		if err := s.upload(ctx, w, plan); err != nil {
+			return SnapshotID{}, err
 		}
 		err = s.repo.updateRepo(ctx, func(doc *repoDoc, backup string, now time.Time) error {
 			if err := doc.featureFlags().require(flags...); err != nil {
@@ -641,6 +637,40 @@ func (s *Session) commit(ctx context.Context, message string, opts *CommitOption
 		s.gen++
 		return plan.id, nil
 	}
+}
+
+// upload writes the files of a commit, several at once. Nothing refers to them
+// until the repo info file does. The snapshot goes last all the same: wherever
+// an upload fails, a snapshot in the storage has its manifests and its
+// transaction log there.
+func (s *Session) upload(ctx context.Context, w storage.Writer, plan *commitPlan) error {
+	r, ws := s.repo, s.repo.writeSettings()
+	put := func(ctx context.Context, what, key, fileType string, data []byte) error {
+		if _, err := w.Put(ctx, key, data, ws.file(fileType)); err != nil {
+			return fmt.Errorf("icechunk: writing %s: %w", what, err)
+		}
+		return nil
+	}
+	n := len(plan.manifests)
+	next, stop := ahead(ctx, n+1, r.requests(), r.aheadBytes(), func(i int) int64 {
+		if i == n {
+			return int64(len(plan.txLog))
+		}
+		return int64(len(plan.manifests[i].data))
+	}, func(ctx context.Context, i int) (struct{}, error) {
+		if i == n {
+			return struct{}{}, put(r.req(ctx), "transaction log", "transactions/"+plan.id.String(), fileTypeTransactionLog, plan.txLog)
+		}
+		m := plan.manifests[i]
+		return struct{}{}, put(r.reqArray(ctx, m.path), "manifest", manifestsPrefix+m.id.String(), fileTypeManifest, m.data)
+	})
+	defer stop()
+	for range n + 1 {
+		if _, err := next(); err != nil {
+			return err
+		}
+	}
+	return put(r.req(ctx), "snapshot", snapshotsPrefix+plan.id.String(), fileTypeSnapshot, plan.snapshot)
 }
 
 // buildCommit computes the files of a commit applying the session's changes
@@ -757,7 +787,7 @@ func (s *Session) buildCommit(ctx context.Context, base *Snapshot, message strin
 	for _, f := range baseFiles {
 		fileInfo[f.ID] = f
 	}
-	plan := &commitPlan{id: randomID12(), manifests: map[ManifestID][]byte{}, manifestPaths: map[ManifestID]string{}}
+	plan := &commitPlan{id: randomID12()}
 	var files []ManifestFileInfo
 	seenFile := map[ManifestID]bool{}
 	// keep carries a base manifest over to the new snapshot as is.
@@ -781,18 +811,47 @@ func (s *Session) buildCommit(ctx context.Context, base *Snapshot, message strin
 		if err != nil {
 			return ManifestRef{}, err
 		}
-		plan.manifests[mid] = data
-		plan.manifestPaths[mid] = n.Path
+		plan.manifests = append(plan.manifests, manifestFile{id: mid, path: n.Path, data: data})
 		files = append(files, ManifestFileInfo{ID: mid, SizeBytes: uint64(len(data)), NumChunkRefs: uint32(len(entries))})
 		return ManifestRef{ID: mid, Extents: boundingBox(entries)}, nil
 	}
+	// The arrays that change, by their index in nodes, and the manifests that
+	// their chunks move out of. Those are read ahead, in the order in which
+	// splitManifests takes them.
+	changed := map[int]*arraySplits{}
+	var stale []manifestFile
+	for i, n := range nodes {
+		if n.Type != ArrayNode {
+			continue
+		}
+		edits := cs.chunks[n.ID]
+		if _, updated := cs.updatedArrays[n.ID]; !updated && len(edits) == 0 && !rewrite {
+			continue
+		}
+		as, err := s.splitArray(n, edits, rewrite)
+		if err != nil {
+			return nil, err
+		}
+		changed[i] = as
+		for _, mr := range n.Array.Manifests {
+			if !as.keeps(mr) {
+				stale = append(stale, manifestFile{id: mr.ID, path: n.Path})
+			}
+		}
+	}
+	next, stop := ahead(ctx, len(stale), s.repo.requests(), s.repo.aheadBytes(), func(i int) int64 {
+		return int64(min(fileInfo[stale[i].id].SizeBytes, math.MaxInt64))
+	}, func(ctx context.Context, i int) (*Manifest, error) {
+		return s.repo.manifest(s.repo.reqArray(ctx, stale[i].path), stale[i].id)
+	})
+	defer stop()
 	for i, n := range nodes {
 		if n.Type != ArrayNode {
 			continue
 		}
 		a := n.Array
-		edits := cs.chunks[n.ID]
-		if _, updated := cs.updatedArrays[n.ID]; !updated && len(edits) == 0 && !rewrite {
+		as := changed[i]
+		if as == nil {
 			for _, mr := range a.Manifests {
 				if err := keep(mr); err != nil {
 					return nil, err
@@ -800,10 +859,11 @@ func (s *Session) buildCommit(ctx context.Context, base *Snapshot, message strin
 			}
 			continue
 		}
-		refs, err := s.splitManifests(ctx, n, edits, rewrite, keep, write)
+		refs, err := as.splitManifests(n, next, keep, write)
 		if err != nil {
 			return nil, err
 		}
+		delete(changed, i) // its chunks are encoded
 		sort.Slice(refs, func(i, j int) bool { return compareExtents(refs[i].Extents, refs[j].Extents) < 0 })
 		// A copy: n belongs to the base snapshot or to the session.
 		c, ca := *n, *a
@@ -915,34 +975,61 @@ func (ms manifestSplits) within(extents []ChunkRange) (string, bool) {
 	return coordsKey(idx), true
 }
 
+// arraySplits are the splits of an array that the commit changes or rewrites,
+// with its edits.
+type arraySplits struct {
+	manifestSplits
+	rewrite bool
+	edits   map[string]chunkEntry
+	dirty   map[string]bool         // the splits with an edit
+	written map[string][]chunkEntry // the chunks that the edits write in each
+}
+
+// splitArray returns the splits of array n, in its new shape, by the rules of
+// the session.
+func (s *Session) splitArray(n *Node, edits map[string]chunkEntry, rewrite bool) (*arraySplits, error) {
+	size, err := splitSizes(s.config, n)
+	if err != nil {
+		return nil, err
+	}
+	as := &arraySplits{
+		manifestSplits: manifestSplits{size: size, shape: n.Array.Shape}, rewrite: rewrite,
+		edits: edits, dirty: map[string]bool{}, written: map[string][]chunkEntry{},
+	}
+	for _, e := range edits {
+		if n.Array.validChunkCoord(e.coords) {
+			k := as.key(e.coords)
+			as.dirty[k] = true
+			if e.ref != nil {
+				as.written[k] = append(as.written[k], e)
+			}
+		}
+	}
+	return as, nil
+}
+
+// isDirty reports whether the chunks of split k go to one new manifest.
+func (as *arraySplits) isDirty(k string) bool { return as.rewrite || as.dirty[k] }
+
+// keeps reports whether a manifest of the array stays as it is: it lies within
+// a split that stays clean.
+func (as *arraySplits) keeps(mr ManifestRef) bool {
+	k, ok := as.within(mr.Extents)
+	return ok && !as.isDirty(k)
+}
+
 // splitManifests returns the manifests of array n, which the commit changes
 // or rewrites, as upstream's flush_existing_node writes them: split by
 // split of its new shape, the chunks of a split go to one new manifest when
 // the commit edits one of them, or when rewrite is set. A split that stays
 // clean keeps each of the array's manifests that lies within it (calling
 // keep), and gets a new manifest for the part of each other manifest that
-// it holds. write stores the chunks of a new manifest.
-func (s *Session) splitManifests(ctx context.Context, n *Node, edits map[string]chunkEntry, rewrite bool,
+// it holds. next returns the manifests that are not kept, one after the
+// other, and write stores the chunks of a new manifest.
+func (as *arraySplits) splitManifests(n *Node, next func() (*Manifest, error),
 	keep func(ManifestRef) error, write func(*Node, []chunkEntry) (ManifestRef, error)) ([]ManifestRef, error) {
 	a := n.Array
-	size, err := splitSizes(s.config, n)
-	if err != nil {
-		return nil, err
-	}
-	splits := manifestSplits{size: size, shape: a.Shape}
-	// The chunks of the splits written anew, and which those are.
-	merged := map[string][]chunkEntry{}
-	dirty := map[string]bool{}
-	for _, e := range edits {
-		if a.validChunkCoord(e.coords) {
-			k := splits.key(e.coords)
-			dirty[k] = true
-			if e.ref != nil {
-				merged[k] = append(merged[k], e)
-			}
-		}
-	}
-	isDirty := func(k string) bool { return rewrite || dirty[k] }
+	merged := as.written // the chunks of the splits written anew
 	// The part of manifest i in a clean split k.
 	type part struct {
 		split    string
@@ -951,14 +1038,14 @@ func (s *Session) splitManifests(ctx context.Context, n *Node, edits map[string]
 	parts := map[part][]chunkEntry{}
 	var refs []ManifestRef
 	for i, mr := range a.Manifests {
-		if k, ok := splits.within(mr.Extents); ok && !isDirty(k) {
+		if as.keeps(mr) {
 			if err := keep(mr); err != nil {
 				return nil, err
 			}
 			refs = append(refs, mr)
 			continue
 		}
-		m, err := s.repo.manifest(s.repo.reqArray(ctx, n.Path), mr.ID)
+		m, err := next()
 		if err != nil {
 			return nil, err
 		}
@@ -966,11 +1053,11 @@ func (s *Session) splitManifests(ctx context.Context, n *Node, edits map[string]
 			if !mr.contains(coords) || !a.validChunkCoord(coords) {
 				return nil
 			}
-			k := splits.key(coords)
-			if !isDirty(k) {
+			k := as.key(coords)
+			if !as.isDirty(k) {
 				p := part{k, i}
 				parts[p] = append(parts[p], chunkEntry{coords: coords, ref: ref})
-			} else if _, edited := edits[coordsKey(coords)]; !edited {
+			} else if _, edited := as.edits[coordsKey(coords)]; !edited {
 				merged[k] = append(merged[k], chunkEntry{coords: coords, ref: ref})
 			}
 			return nil
