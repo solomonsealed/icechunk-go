@@ -293,13 +293,8 @@ func (s *Session) nodes() ([]*Node, error) {
 	return out, nil
 }
 
-// sessionChunk returns the session's edit for a chunk, if any.
-func (s *Session) sessionChunk(n *Node, coords []uint32) (ref *ChunkRef, edited bool) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return s.sessionChunkLocked(n, coords)
-}
-
+// sessionChunkLocked returns the session's edit for a chunk, if any, for
+// callers that have held s.mu since they looked n up.
 func (s *Session) sessionChunkLocked(n *Node, coords []uint32) (ref *ChunkRef, edited bool) {
 	if s.cs == nil {
 		return nil, false

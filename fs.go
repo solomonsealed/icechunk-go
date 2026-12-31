@@ -184,7 +184,7 @@ func (f *snapshotFS) lookupValid(name string) (entry, error) {
 		return entry{}, fs.ErrNotExist
 	}
 	if len(coords) == len(n.Array.Shape) {
-		ref, err := f.s.chunkRef(f.ctx, n, coords)
+		ref, err := f.s.storedChunkRef(f.ctx, n, coords) // a read-only session has no edits
 		if err != nil {
 			return entry{}, err
 		}

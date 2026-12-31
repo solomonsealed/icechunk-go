@@ -77,15 +77,8 @@ func (st *Store) Get(ctx context.Context, key string) ([]byte, error) {
 // GetRange returns length bytes of key's value starting at offset
 // (length < 0 reads to the end).
 func (st *Store) GetRange(ctx context.Context, key string, offset, length int64) ([]byte, error) {
-	k, err := parseKey(key)
+	k, node, ref, err := st.find(ctx, key)
 	if err != nil {
-		return nil, err
-	}
-	node, err := st.s.node(k.path)
-	if err != nil {
-		if errors.Is(err, ErrNodeNotFound) {
-			return nil, fmt.Errorf("%w: %s", ErrKeyNotFound, key)
-		}
 		return nil, err
 	}
 	if k.metadata {
@@ -96,40 +89,44 @@ func (st *Store) GetRange(ctx context.Context, key string, offset, length int64)
 		}
 		return append([]byte(nil), md[offset:offset+length]...), nil
 	}
-	if node.Type != ArrayNode {
-		return nil, fmt.Errorf("%w: %s", ErrKeyNotFound, key)
-	}
-	ref, err := st.s.chunkRef(ctx, node, k.coords)
-	if err != nil {
-		return nil, err
-	}
-	if ref == nil {
-		return nil, fmt.Errorf("%w: %s", ErrKeyNotFound, key)
-	}
 	return st.s.repo.fetchChunk(st.s.repo.reqChunk(ctx, node.Path, k.coords), ref, offset, length)
 }
 
-// Exists reports whether key has a value.
-func (st *Store) Exists(ctx context.Context, key string) (bool, error) {
+// find returns the node of key and, for a chunk key, the reference for the
+// chunk, or an error wrapping ErrKeyNotFound if key has no value.
+func (st *Store) find(ctx context.Context, key string) (parsedKey, *Node, *ChunkRef, error) {
 	k, err := parseKey(key)
 	if err != nil {
-		return false, nil
+		return k, nil, nil, err
 	}
-	node, err := st.s.node(k.path)
-	if err != nil {
-		if errors.Is(err, ErrNodeNotFound) {
-			return false, nil
-		}
-		return false, err
-	}
+	var n *Node
+	var ref *ChunkRef
 	if k.metadata {
-		return true, nil
+		n, err = st.s.node(k.path)
+	} else {
+		n, ref, err = st.s.lookupChunk(ctx, k.path, k.coords)
 	}
-	if node.Type != ArrayNode {
+	unwritten := err == nil && ref == nil && !k.metadata
+	if unwritten || errors.Is(err, ErrNodeNotFound) || errors.Is(err, ErrNotAnArray) {
+		err = missingKey(key)
+	}
+	return k, n, ref, err
+}
+
+// missingKey is the error for a key without a value. It is not formatted until
+// someone reads it: a sparse array has many such keys, and Exists drops it.
+type missingKey string
+
+func (k missingKey) Error() string { return ErrKeyNotFound.Error() + ": " + string(k) }
+func (k missingKey) Unwrap() error { return ErrKeyNotFound }
+
+// Exists reports whether key has a value.
+func (st *Store) Exists(ctx context.Context, key string) (bool, error) {
+	_, _, _, err := st.find(ctx, key)
+	if errors.Is(err, ErrKeyNotFound) {
 		return false, nil
 	}
-	ref, err := st.s.chunkRef(ctx, node, k.coords)
-	return ref != nil, err
+	return err == nil, err
 }
 
 // ListDir lists the immediate children (keys and prefixes) under prefix,
@@ -345,29 +342,12 @@ func chunkKey(path string, coords []uint32) string {
 // Size returns the size in bytes of key's value without reading it (chunk
 // sizes come from their manifest references).
 func (st *Store) Size(ctx context.Context, key string) (int64, error) {
-	k, err := parseKey(key)
+	k, node, ref, err := st.find(ctx, key)
 	if err != nil {
-		return 0, err
-	}
-	node, err := st.s.node(k.path)
-	if err != nil {
-		if errors.Is(err, ErrNodeNotFound) {
-			return 0, fmt.Errorf("%w: %s", ErrKeyNotFound, key)
-		}
 		return 0, err
 	}
 	if k.metadata {
 		return int64(len(node.ZarrMetadata)), nil
-	}
-	if node.Type != ArrayNode {
-		return 0, fmt.Errorf("%w: %s", ErrKeyNotFound, key)
-	}
-	ref, err := st.s.chunkRef(ctx, node, k.coords)
-	if err != nil {
-		return 0, err
-	}
-	if ref == nil {
-		return 0, fmt.Errorf("%w: %s", ErrKeyNotFound, key)
 	}
 	return int64(ref.Size()), nil
 }
@@ -445,11 +425,8 @@ func (s *Session) setChunkIfAbsent(ctx context.Context, path string, coords []ui
 	if _, err := s.writable(); err != nil {
 		return err
 	}
-	n, err := s.arrayNode(path)
-	if err != nil {
-		return err
-	}
-	if ref, err := s.chunkRef(ctx, n, coords); err != nil || ref != nil {
+	n, ref, err := s.lookupChunk(ctx, path, coords)
+	if err != nil || ref != nil {
 		return err
 	}
 	same := sameNode(n)
