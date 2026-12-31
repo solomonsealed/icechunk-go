@@ -10,6 +10,7 @@ import (
 	"maps"
 	"math"
 	"math/rand/v2"
+	"reflect"
 	"regexp"
 	"slices"
 	"sort"
@@ -171,6 +172,17 @@ func encodeMetadata(md map[string]any) ([]rawMetadataItem, error) {
 		items = append(items, rawMetadataItem{name: k, value: b})
 	}
 	return items, nil
+}
+
+// checkCommit refuses a message or metadata that a commit cannot store.
+func checkCommit(message string, metadata map[string]any) error {
+	if err := checkUTF8("commit message", message); err != nil {
+		return err
+	}
+	if _, err := encodeMetadata(metadata); err != nil {
+		return err
+	}
+	return checkValueUTF8("commit metadata", reflect.ValueOf(metadata))
 }
 
 // withIcechunkMetadata returns a copy of md with key set to v in its
@@ -428,7 +440,8 @@ func (r *Repository) WritableSession(ctx context.Context, branch string) (*Sessi
 
 // CommitOptions tunes Session.Commit.
 type CommitOptions struct {
-	// Metadata is stored with the commit (JSON-compatible values).
+	// Metadata is stored with the commit (JSON-compatible values, whose
+	// strings have to be UTF-8).
 	Metadata map[string]any
 	// Rebase, when the branch moved since the session started, re-applies
 	// this session's changes on the new tip if the intervening commits did
@@ -476,8 +489,15 @@ func (s *Session) Commit(ctx context.Context, message string, opts *CommitOption
 // The chunks fn writes are uploaded as it writes them. If fn fails or the
 // commit is refused, they stay in storage, unreferenced, and the branch
 // does not move; upstream's garbage collection removes them. fn must not
-// keep the session.
+// keep the session. A message or metadata that cannot be stored is refused
+// before fn is called.
 func (r *Repository) Transaction(ctx context.Context, branch, message string, fn func(s *Session) error, opts *CommitOptions) (SnapshotID, error) {
+	if opts == nil {
+		opts = &CommitOptions{}
+	}
+	if err := checkCommit(message, opts.Metadata); err != nil {
+		return SnapshotID{}, err
+	}
 	s, err := r.WritableSession(ctx, branch)
 	if err != nil {
 		return SnapshotID{}, err
@@ -497,6 +517,9 @@ func (s *Session) commit(ctx context.Context, message string, opts *CommitOption
 	}
 	if opts == nil {
 		opts = &CommitOptions{}
+	}
+	if err := checkCommit(message, opts.Metadata); err != nil {
+		return SnapshotID{}, err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1232,6 +1255,9 @@ func (r *Repository) CreateBranch(ctx context.Context, name string, id SnapshotI
 	if err := r.validRefName(name); err != nil {
 		return err
 	}
+	if err := checkUTF8("branch name", name); err != nil {
+		return err
+	}
 	return r.refUpdate(ctx, func(doc *repoDoc) (docUpdate, error) {
 		if err := doc.featureFlags().require(requiredFlag{featureCreateBranch, "branch creation"}); err != nil {
 			return docUpdate{}, err
@@ -1309,6 +1335,9 @@ func (r *Repository) DeleteBranch(ctx context.Context, name string) error {
 // deleted tags cannot be reused.
 func (r *Repository) CreateTag(ctx context.Context, name string, id SnapshotID) error {
 	if err := r.validRefName(name); err != nil {
+		return err
+	}
+	if err := checkUTF8("tag name", name); err != nil {
 		return err
 	}
 	return r.refUpdate(ctx, func(doc *repoDoc) (docUpdate, error) {

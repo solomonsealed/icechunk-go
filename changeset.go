@@ -2,6 +2,7 @@ package icechunk
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/binary"
@@ -9,9 +10,12 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"reflect"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/solomonsealed/icechunk-go/storage"
 )
@@ -86,6 +90,11 @@ func randomID12() ObjectID12 {
 	return id
 }
 
+// halfPair finds, as its group, the escape of half a surrogate pair in JSON,
+// such as "\ud800". The other alternatives are what looks like one but is not:
+// an escaped backslash before the letters, and a whole pair.
+var halfPair = regexp.MustCompile(`\\\\|\\u[dD][89abAB]..\\u[dD][c-fC-F]|(\\u[dD][89a-fA-F])`)
+
 // parseNodeMetadata reads what Icechunk itself needs from a zarr.json: the
 // node type and, for arrays, the shape in chunks and the dimension names.
 // Codecs, data types and chunk key encodings are not validated, as upstream
@@ -98,10 +107,21 @@ func parseNodeMetadata(doc []byte) (NodeType, *arrayEdit, error) {
 			Name          string          `json:"name"`
 			Configuration json.RawMessage `json:"configuration"`
 		} `json:"chunk_grid"`
-		DimensionNames []*string `json:"dimension_names"`
+		DimensionNames json.RawMessage `json:"dimension_names"`
 	}
 	if err := json.Unmarshal(doc, &m); err != nil {
 		return 0, nil, fmt.Errorf("%w: %v", ErrInvalidMetadata, err)
+	}
+	var names []*string
+	if len(m.DimensionNames) > 0 {
+		if err := json.Unmarshal(m.DimensionNames, &names); err != nil {
+			return 0, nil, fmt.Errorf("%w: dimension_names: %v", ErrInvalidMetadata, err)
+		}
+	}
+	if !utf8.Valid(doc) {
+		// Upstream stores such an attribute, but zarr-python cannot read
+		// the document then.
+		return 0, nil, fmt.Errorf("%w: %w", ErrInvalidMetadata, ErrNotUTF8)
 	}
 	switch m.NodeType {
 	case "group":
@@ -121,9 +141,16 @@ func parseNodeMetadata(doc []byte) (NodeType, *arrayEdit, error) {
 		}
 		edit.shape[d] = DimensionShape{ArrayLength: n, NumChunks: uint32(num[d])}
 	}
-	if m.DimensionNames != nil {
-		edit.dims = make([]string, len(m.DimensionNames))
-		for i, name := range m.DimensionNames {
+	if names != nil {
+		// As upstream, which stores the names by themselves: half a pair
+		// is no UTF-8, and Unmarshal made it U+FFFD.
+		for _, match := range halfPair.FindAllSubmatch(m.DimensionNames, -1) {
+			if match[1] != nil {
+				return 0, nil, fmt.Errorf("%w: %w: dimension_names %s", ErrInvalidMetadata, ErrNotUTF8, m.DimensionNames)
+			}
+		}
+		edit.dims = make([]string, len(names))
+		for i, name := range names {
 			if name != nil {
 				edit.dims[i] = *name
 			}
@@ -374,6 +401,9 @@ func (s *Session) setMetadata(path string, zarrJSON []byte, check func(*Node) er
 	s.gen++
 	switch {
 	case errors.Is(err, ErrNodeNotFound):
+		if err := checkUTF8("node path", path); err != nil {
+			return err
+		}
 		n := &Node{ID: randomNodeID(), Path: path, Type: typ, ZarrMetadata: doc}
 		if typ == ArrayNode {
 			n.Array = &ArrayInfo{Shape: edit.shape, DimensionNames: edit.dims}
@@ -414,6 +444,9 @@ func (s *Session) CreateGroup(ctx context.Context, path string, attributes map[s
 	if err != nil {
 		return err
 	}
+	if err := checkValueUTF8("attribute", reflect.ValueOf(attributes)); err != nil {
+		return err
+	}
 	return s.CreateNode(ctx, path, doc)
 }
 
@@ -433,6 +466,9 @@ func (s *Session) CreateNode(ctx context.Context, path string, zarrJSON []byte) 
 		return fmt.Errorf("%w: %s", ErrAlreadyExists, path)
 	} else if !errors.Is(err, ErrNodeNotFound) {
 		return err
+	}
+	if err := checkUTF8("node path", path); err != nil {
+		return err // before its parents are created
 	}
 	if err := s.ensureParents(path); err != nil {
 		return err
@@ -658,6 +694,9 @@ func (s *Session) SetVirtualRef(ctx context.Context, path string, coords []uint3
 	}
 	if !strings.Contains(v.Location, "://") {
 		return fmt.Errorf("icechunk: virtual chunk location %q is not an absolute URL", v.Location)
+	}
+	if err := cmp.Or(checkUTF8("virtual chunk location", v.Location), checkUTF8("virtual chunk ETag", v.ETag)); err != nil {
+		return err
 	}
 	if v.Offset > math.MaxInt64 || v.Length > math.MaxInt64-v.Offset {
 		return fmt.Errorf("icechunk: virtual chunk of %d bytes at offset %d ends beyond the largest int64", v.Length, v.Offset)
