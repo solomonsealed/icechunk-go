@@ -8,7 +8,11 @@
 //	                               (or raw bytes with format=binary);
 //	                               slices may have steps ("::2") and integer or boolean
 //	                               lists ("[3, 0, 7]"), as in NumPy
-//	GET /chunks/<path>?ref=main    chunk references (inline / native / virtual)
+//	GET /chunks/<path>?ref=main&limit=1000&offset=0
+//	                               chunk references (inline / native / virtual),
+//	                               at most Service.MaxChunkRefs in one answer;
+//	                               offset skips the first ones, and a snapshot id
+//	                               as ref keeps them the same from page to page
 //	GET /zarr/<ref>/<key>          read-only Zarr v3 store (with Range support),
 //	                               so any Zarr client can read the repository;
 //	                               HEAD answers from sizes, without the value
@@ -31,6 +35,7 @@
 package serve
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -81,6 +86,9 @@ type Service struct {
 	DefaultRef string
 	// MaxElements bounds the size of /array responses (default 4 Mi elements).
 	MaxElements uint64
+	// MaxChunkRefs bounds the size of /chunks responses (default 100,000
+	// chunk refs).
+	MaxChunkRefs int
 	// WriteToken enables the write endpoints (see the package doc) for requests
 	// carrying "Authorization: Bearer <WriteToken>". Empty disables writes.
 	WriteToken string
@@ -194,26 +202,15 @@ func (s *Service) route(ctx context.Context, r *Request) (*Response, error) {
 	return nil, &httpError{404, "not found: " + path}
 }
 
-// resolve turns a ref string into a session: branch, then tag, then id.
+// version returns what a ref string selects: a branch, else a tag, else a
+// snapshot id.
+func (s *Service) version(ref string) icechunk.Version {
+	return icechunk.AtRef(cmp.Or(ref, s.DefaultRef, "main"))
+}
+
+// resolve turns a ref string into a session.
 func (s *Service) resolve(ctx context.Context, ref string) (*icechunk.Session, error) {
-	if ref == "" {
-		ref = s.DefaultRef
-	}
-	if ref == "" {
-		ref = "main"
-	}
-	sess, err := s.Repo.ReadonlySession(ctx, icechunk.AtBranch(ref))
-	if !errors.Is(err, icechunk.ErrRefNotFound) {
-		return sess, err
-	}
-	sess, err = s.Repo.ReadonlySession(ctx, icechunk.AtTag(ref))
-	if !errors.Is(err, icechunk.ErrRefNotFound) {
-		return sess, err
-	}
-	if id, perr := icechunk.ParseSnapshotID(ref); perr == nil {
-		return s.Repo.ReadonlySession(ctx, icechunk.AtSnapshot(id))
-	}
-	return nil, err
+	return s.Repo.ReadonlySession(ctx, s.version(ref))
 }
 
 func (s *Service) summary(ctx context.Context) (*Response, error) {
@@ -273,12 +270,8 @@ func (s *Service) log(ctx context.Context, q url.Values) (*Response, error) {
 		}
 		limit = n
 	}
-	sess, err := s.resolve(ctx, q.Get("ref"))
-	if err != nil {
-		return nil, err
-	}
 	out := []commitJSON{}
-	for si, err := range s.Repo.Ancestry(ctx, icechunk.AtSnapshot(sess.SnapshotID())) {
+	for si, err := range s.Repo.Ancestry(ctx, s.version(q.Get("ref"))) {
 		if err != nil {
 			return nil, err
 		}
@@ -396,10 +389,16 @@ func (s *Service) chunks(ctx context.Context, path string, q url.Values) (*Respo
 	if err != nil {
 		return nil, err
 	}
-	limit := 1000
+	most := cmp.Or(s.MaxChunkRefs, 100_000)
+	limit, offset := min(1000, most), 0
 	if l := q.Get("limit"); l != "" {
 		if limit, err = strconv.Atoi(l); err != nil || limit <= 0 {
 			return nil, badRequest("invalid limit %q", l)
+		}
+	}
+	if o := q.Get("offset"); o != "" {
+		if offset, err = strconv.Atoi(o); err != nil || offset < 0 {
+			return nil, badRequest("invalid offset %q", o)
 		}
 	}
 	type chunkJSON struct {
@@ -414,6 +413,15 @@ func (s *Service) chunks(ctx context.Context, path string, q url.Values) (*Respo
 	for e, err := range sess.ChunkRefs(ctx, path) {
 		if err != nil {
 			return nil, err
+		}
+		if offset > 0 {
+			offset--
+			continue
+		}
+		// Only now, and not for the limit itself: clients that want all the
+		// refs of an array pass one that is larger than any.
+		if len(out) == most {
+			return nil, badRequest("more than the limit of %d chunk refs; read them in parts with ?limit= and &offset=", most)
 		}
 		c := chunkJSON{Coords: e.Coords, Kind: e.Ref.Kind.String(), Size: e.Ref.Size(), Location: e.Ref.Location}
 		if e.Ref.Kind != icechunk.InlineChunk {

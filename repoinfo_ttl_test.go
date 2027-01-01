@@ -19,6 +19,7 @@ type slowStorage struct {
 	hold map[string]chan chan bool // by operation, the next one to hold up
 	gets int
 	lost error // what Put returns after it has stored the file, if set
+	asks bool  // whether reads ask if an object has changed, as those of S3 do
 }
 
 // answer waits, if the next op is to be held up, until the test lets it go.
@@ -41,9 +42,20 @@ func (s *slowStorage) answer(op, key string) {
 }
 
 func (s *slowStorage) Get(ctx context.Context, key string, o *storage.GetOptions) ([]byte, error) {
-	data, err := s.Memory.Get(ctx, key, o)
-	s.answer("Get", key)
-	return data, err
+	if !s.asks || o != nil {
+		data, err := s.Memory.Get(ctx, key, o)
+		s.answer("Get", key)
+		return data, err
+	}
+	obj, err := storage.ReadIfChanged(ctx, s, key, nil, func(ctx context.Context, key string, _ *storage.GetOptions, last storage.Object) (storage.Object, error) {
+		data, version, err := s.Memory.GetVersion(ctx, key)
+		if err == nil && version == last.Version {
+			data, err = nil, storage.ErrNotModified
+		}
+		s.answer("Get", key)
+		return storage.Object{Data: data, Version: version}, err
+	})
+	return obj.Data, err
 }
 
 func (s *slowStorage) Put(ctx context.Context, key string, data []byte, o *storage.PutOptions) (string, error) {
@@ -91,9 +103,30 @@ func openSlow(t *testing.T, opts *Options) (*slowStorage, *Repository) {
 // Requests for the repo info file that overlap can end in another order than the
 // store carried them out in. Whichever ends last, a lookup shows every change made
 // through the handle, what an earlier lookup showed, and what there was when
-// Refresh was called (#128).
+// Refresh was called (#128). That holds for a storage whose store says that the
+// file has not changed, too: a request that began earlier can end with that answer
+// after the handle has seen a newer file (#133).
 func TestRepoInfoTTLWithSlowRequests(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		ttl  time.Duration
+		asks bool
+	}{
+		{"TTL", time.Hour, false},
+		{"TTL, if changed", time.Hour, true},
+		{"no TTL", 0, false},
+		{"no TTL, if changed", 0, true},
+	} {
+		t.Run(c.name, func(t *testing.T) { testSlowRequests(t, c.ttl, c.asks) })
+	}
+}
+
+func testSlowRequests(t *testing.T, ttl time.Duration, asks bool) {
 	ctx := context.Background()
+	requests := 1 // of three lookups, at most
+	if ttl == 0 {
+		requests = 3
+	}
 	branch := func(r *Repository, name string) func() error {
 		return func() error { return r.CreateBranch(ctx, name, InitialSnapshotID) }
 	}
@@ -148,36 +181,42 @@ func TestRepoInfoTTLWithSlowRequests(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			st, r := openSlow(t, &Options{RepoInfoTTL: time.Hour})
+			st, r := openSlow(t, &Options{RepoInfoTTL: ttl})
+			st.asks = asks
 			other, err := Open(ctx, st.Memory, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
-			run(t, st, r, other, func() error { // a lookup after the TTL
+			read := func() error { // a lookup after the TTL
 				r.mu.Lock()
 				r.infoAt = time.Time{}
 				r.mu.Unlock()
 				_, err := r.LookupBranch(ctx, "main")
 				return err
-			})
+			}
+			if err := read(); err != nil {
+				t.Fatal(err)
+			}
+			run(t, st, r, other, read)
 			st.gets = 0
 			for range 3 {
 				if _, err := r.LookupBranch(ctx, "new"); err != nil {
 					t.Error(err)
 				}
 			}
-			if st.gets > 1 {
-				t.Errorf("%d requests within the TTL, want at most one", st.gets)
+			if st.gets > requests {
+				t.Errorf("%d requests for three lookups, want at most %d", st.gets, requests)
 			}
 		})
 	}
 	t.Run("a write alone", func(t *testing.T) {
-		st, r := openSlow(t, &Options{RepoInfoTTL: time.Hour})
+		st, r := openSlow(t, &Options{RepoInfoTTL: ttl})
+		st.asks = asks
 		if err := branch(r, "new")(); err != nil {
 			t.Fatal(err)
 		}
 		st.gets = 0
-		if _, err := r.LookupBranch(ctx, "new"); err != nil || st.gets > 0 {
+		if _, err := r.LookupBranch(ctx, "new"); err != nil || ttl > 0 && st.gets > 0 {
 			t.Errorf("after %d requests: %v", st.gets, err)
 		}
 	})
@@ -186,19 +225,30 @@ func TestRepoInfoTTLWithSlowRequests(t *testing.T) {
 // A snapshot that is not in the kept repo info file may be newer than the file.
 func TestRepoInfoTTLWithNewSnapshot(t *testing.T) {
 	ctx := context.Background()
-	st, r := openSlow(t, &Options{RepoInfoTTL: time.Hour})
-	other, err := Open(ctx, st, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	id, err := flagSession(t, other).Commit(ctx, "elsewhere", &CommitOptions{AllowEmpty: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, err := range r.Ancestry(ctx, AtSnapshot(id)) {
-		if err != nil {
-			t.Fatal(err)
-		}
+	for name, version := range map[string]func(SnapshotID) Version{
+		"AtSnapshot": AtSnapshot,
+		"AtRef":      func(id SnapshotID) Version { return AtRef(id.String()) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			st, r := openSlow(t, &Options{RepoInfoTTL: time.Hour})
+			other, err := Open(ctx, st, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			id, err := flagSession(t, other).Commit(ctx, "elsewhere", &CommitOptions{AllowEmpty: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			st.gets = 0
+			for _, err := range r.Ancestry(ctx, version(id)) {
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			if st.gets != 1 {
+				t.Errorf("%d requests for a snapshot that the kept file does not list, want 1", st.gets)
+			}
+		})
 	}
 }
 

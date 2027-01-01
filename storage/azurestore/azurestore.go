@@ -201,9 +201,11 @@ func matchETag(version string) *azcore.ETag {
 	return to.Ptr(azcore.ETag(`"` + strings.Trim(strings.TrimPrefix(version, "W/"), `"`) + `"`))
 }
 
+var errNoETag = errors.New("azurestore: response has no ETag")
+
 func version(etag *azcore.ETag) (string, error) {
 	if etag == nil || *etag == "" {
-		return "", errors.New("azurestore: response has no ETag")
+		return "", errNoETag
 	}
 	return string(*etag), nil
 }
@@ -211,8 +213,17 @@ func version(etag *azcore.ETag) (string, error) {
 // Get implements storage.Storage. Azure checks the ETag and modification
 // time on the same request that reads the bytes.
 func (s *Store) Get(ctx context.Context, key string, opts *storage.GetOptions) ([]byte, error) {
+	obj, err := storage.ReadIfChanged(ctx, s, key, opts, s.get)
+	return obj.Data, err
+}
+
+func (s *Store) get(ctx context.Context, key string, opts *storage.GetOptions, last storage.Object) (storage.Object, error) {
 	obj := s.object(key)
 	var download blob.DownloadStreamOptions
+	if last.Version != "" {
+		cond := &blob.ModifiedAccessConditions{IfNoneMatch: matchETag(last.Version)}
+		download.AccessConditions = &blob.AccessConditions{ModifiedAccessConditions: cond}
+	}
 	if opts != nil && (opts.IfMatch != "" || !opts.IfUnmodifiedSince.IsZero()) {
 		cond := &blob.ModifiedAccessConditions{}
 		if opts.IfMatch != "" {
@@ -226,7 +237,7 @@ func (s *Store) Get(ctx context.Context, key string, opts *storage.GetOptions) (
 	if opts != nil && opts.Range != nil {
 		r := opts.Range
 		if r.Offset < 0 || r.Length < 0 || r.Length > math.MaxInt64-r.Offset {
-			return nil, fmt.Errorf("azurestore: invalid range %+v", *r)
+			return storage.Object{}, fmt.Errorf("azurestore: invalid range %+v", *r)
 		}
 		if r.Length == 0 {
 			// In the SDK, Count: 0 requests every byte after Offset.
@@ -234,20 +245,21 @@ func (s *Store) Get(ctx context.Context, key string, opts *storage.GetOptions) (
 				return obj.GetProperties(ctx, &blob.GetPropertiesOptions{AccessConditions: download.AccessConditions})
 			})
 			if err != nil {
-				return nil, err
+				return storage.Object{}, err
 			}
 			if attrs.ContentLength == nil || r.Offset > *attrs.ContentLength {
-				return nil, fmt.Errorf("azurestore: empty range offset %d outside the blob", r.Offset)
+				return storage.Object{}, fmt.Errorf("azurestore: empty range offset %d outside the blob", r.Offset)
 			}
-			return []byte{}, nil
+			return storage.Object{Data: []byte{}}, nil
 		}
 		download.Range = blob.HTTPRange{Offset: r.Offset, Count: r.Length}
 	}
 	v, err := read(ctx, obj, &download)
 	if err == nil && download.Range.Count > 0 && int64(len(v.data)) != download.Range.Count {
-		return nil, fmt.Errorf("azurestore: ranged read got %d bytes, want %d: %w", len(v.data), download.Range.Count, io.ErrUnexpectedEOF)
+		return storage.Object{}, fmt.Errorf("azurestore: ranged read got %d bytes, want %d: %w", len(v.data), download.Range.Count, io.ErrUnexpectedEOF)
 	}
-	return v.data, err
+	etag, _ := version(v.etag) // "" if there is none
+	return storage.Object{Data: v.data, Version: etag}, err
 }
 
 type downloadResult struct {
@@ -261,8 +273,11 @@ func read(ctx context.Context, obj *blob.Client, opts *blob.DownloadStreamOption
 		if err != nil {
 			return downloadResult{}, err
 		}
+		if r.Body == nil { // the SDK reports 304 Not Modified without an error
+			return downloadResult{}, storage.ErrNotModified
+		}
 		defer r.Body.Close()
-		data, err := io.ReadAll(r.Body)
+		data, err := readAll(r.Body, r.ContentLength)
 		if err != nil {
 			return downloadResult{}, err
 		}
@@ -270,14 +285,26 @@ func read(ctx context.Context, obj *blob.Client, opts *blob.DownloadStreamOption
 	})
 }
 
+// readAll reads body to its end, into memory of the size that Azure states.
+func readAll(body io.Reader, size *int64) ([]byte, error) {
+	if size == nil || *size < 0 || *size > 64<<20 {
+		return io.ReadAll(body)
+	}
+	buf := bytes.NewBuffer(make([]byte, 0, *size+bytes.MinRead)) // with room to find the end
+	_, err := buf.ReadFrom(body)
+	return buf.Bytes(), err
+}
+
 // GetVersion implements storage.Writer, with the ETag from the read itself.
 func (s *Store) GetVersion(ctx context.Context, key string) ([]byte, string, error) {
-	v, err := read(ctx, s.object(key), nil)
+	obj, err := storage.ReadIfChanged(ctx, s, key, nil, s.get)
 	if err != nil {
 		return nil, "", err
 	}
-	etag, err := version(v.etag)
-	return v.data, etag, err
+	if obj.Version == "" {
+		return nil, "", errNoETag
+	}
+	return obj.Data, obj.Version, nil
 }
 
 // Put implements storage.Writer in one block-blob upload. StorageClass

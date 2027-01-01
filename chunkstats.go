@@ -99,7 +99,7 @@ func (r *Repository) reachableSnapshots(ctx context.Context) ([]SnapshotID, erro
 	var roots []SnapshotID
 	var parent func(SnapshotID) (*SnapshotID, error)
 	if r.spec >= 2 {
-		info, err := r.RepoInfo(ctx)
+		info, _, err := r.repoInfo(ctx)
 		if err != nil {
 			return nil, err
 		}
