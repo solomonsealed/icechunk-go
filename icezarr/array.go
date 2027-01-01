@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -55,10 +54,9 @@ func CreateArray(ctx context.Context, s *icechunk.Session, path string, spec zar
 // it checks the array's zarr.json, and has the handle record a chunk only
 // under the zarr.json it checked.
 type chunkSource struct {
-	h      *icechunk.ArrayHandle
-	meta   *zarr.Metadata // as the array was opened
-	doc    []byte         // the zarr.json meta was read from
-	layout string         // chunkLayout(meta)
+	h    *icechunk.ArrayHandle
+	meta *zarr.Metadata // as the array was opened
+	doc  []byte         // the zarr.json meta was read from
 
 	// vetted is the last zarr.json that vet accepted for writes.
 	vetted atomic.Pointer[[]byte]
@@ -80,7 +78,7 @@ func newChunkSource(s *icechunk.Session, path string) (*chunkSource, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &chunkSource{h: h, meta: meta, doc: n.ZarrMetadata, layout: chunkLayout(meta)}, nil
+	return &chunkSource{h: h, meta: meta, doc: n.ZarrMetadata}, nil
 }
 
 // prepareWrite runs before a chunk is written or deleted through the
@@ -152,7 +150,12 @@ func (c *chunkSource) vet(n *icechunk.Node) (*zarr.Metadata, error) {
 		if m, err = zarr.ParseMetadata(n.ZarrMetadata); err != nil {
 			return nil, fmt.Errorf("icezarr: array %s: %w", n.Path, err)
 		}
-		if chunkLayout(m) != c.layout {
+		was, err := chunkLayout(c.meta)
+		is, err2 := chunkLayout(m)
+		if err := cmp.Or(err, err2); err != nil {
+			return nil, fmt.Errorf("icezarr: array %s: %w", n.Path, err)
+		}
+		if is != was {
 			return nil, fmt.Errorf("icezarr: array %s: its zarr.json has changed since the array was opened; reopen the array to write to it", n.Path)
 		}
 	}
@@ -197,36 +200,33 @@ func checkChunkKeys(path string, m *zarr.Metadata) error {
 	return nil
 }
 
-// chunkLayout describes where an array's chunks lie: its regular chunk
-// shape, or the chunk edges along each axis of a rectilinear grid, and the
-// inner chunk shape of a sharded array.
-func chunkLayout(m *zarr.Metadata) string {
-	var b strings.Builder
-	if grid := m.GridShape(); len(m.ChunkShape) == len(grid) {
-		fmt.Fprint(&b, m.ChunkShape)
-	} else {
-		for d := range grid {
-			coords := make([]uint64, len(grid))
-			b.WriteString("[")
-			for i := range grid[d] {
-				coords[d] = i
-				_, shape := m.ChunkBounds(coords)
-				fmt.Fprint(&b, " ", shape[d])
-			}
-			b.WriteString("]")
-		}
+// chunkLayout describes where an array's chunks lie: its chunk grid and the
+// inner chunk shape of a sharded array. The grid is as zarr-go writes it,
+// which is the same for equal grids and names a run of equal chunks once: a
+// rectilinear grid can have more chunks than anyone could list.
+func chunkLayout(m *zarr.Metadata) (string, error) {
+	raw, err := m.Document()
+	if err != nil {
+		return "", err
 	}
+	var doc struct {
+		ChunkGrid json.RawMessage `json:"chunk_grid"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return "", err
+	}
+	b := bytes.NewBuffer(doc.ChunkGrid)
 	for _, c := range m.Codecs {
 		if c.Name == "sharding_indexed" {
 			var cfg struct {
 				ChunkShape []uint64 `json:"chunk_shape"`
 			}
 			json.Unmarshal(c.Configuration, &cfg)
-			fmt.Fprint(&b, " ", cfg.ChunkShape)
+			fmt.Fprint(b, " ", cfg.ChunkShape)
 			break
 		}
 	}
-	return b.String()
+	return b.String(), nil
 }
 
 // chunkIndices converts zarr's chunk coordinates to Icechunk's.
