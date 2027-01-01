@@ -74,11 +74,29 @@ type Lister interface {
 
 // Local reads objects from a directory on the local filesystem.
 type Local struct {
-	root string
+	root    string
+	durable bool
+
+	mu      sync.Mutex
+	newDirs []string // directories that a durable Put made, whose names may not be on the disk
 }
 
-// NewLocal returns a Storage reading from the directory root.
+// NewLocal returns a Storage reading from the directory root. Like
+// icechunk-python, it leaves it to the system when the files that it writes
+// reach the disk. After a power cut, the last commits of a repository may name
+// files that are empty or missing (see NewLocalDurable).
 func NewLocal(root string) *Local { return &Local{root: root} }
+
+// NewLocalDurable is NewLocal with a Put that returns once the object and its
+// name are on the disk. A power cut then leaves a repository as it was after a
+// commit, and takes back no commit that has returned. Each object costs two
+// flushes of the disk, which take milliseconds on an SSD and tens of them on a
+// hard drive.
+//
+// This is as good as the file system. One without a journal, such as exFAT,
+// replaces a file in two steps, so that a power cut can take the repo info
+// file; the one before it is in overwritten/. Windows cannot flush names.
+func NewLocalDurable(root string) *Local { return &Local{root: root, durable: true} }
 
 func (l *Local) path(key string) (string, error) {
 	rel := filepath.FromSlash(key)
@@ -138,24 +156,32 @@ func (l *Local) Get(ctx context.Context, key string, opts *GetOptions) ([]byte, 
 	return buf, nil
 }
 
-// List implements Lister.
+// List implements Lister. It reads only the directories that can hold keys
+// with the prefix. Links are listed as keys and not followed, but the root may
+// be a link.
 func (l *Local) List(ctx context.Context, prefix string) ([]string, error) {
+	root := filepath.Clean(l.root) + string(filepath.Separator) // WalkDir then follows a link
 	var keys []string
-	err := filepath.WalkDir(l.root, func(p string, d fs.DirEntry, err error) error {
+	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			if errors.Is(err, fs.ErrNotExist) {
 				return nil
 			}
 			return err
 		}
-		if d.IsDir() {
-			return nil
-		}
-		rel, err := filepath.Rel(l.root, p)
+		rel, err := filepath.Rel(root, p)
 		if err != nil {
 			return err
 		}
 		key := filepath.ToSlash(rel)
+		if d.IsDir() {
+			// The keys below a directory start with its own and a slash.
+			dir := key + "/"
+			if key != "." && !strings.HasPrefix(dir, prefix) && !strings.HasPrefix(prefix, dir) {
+				return fs.SkipDir
+			}
+			return nil
+		}
 		if strings.HasPrefix(key, prefix) {
 			keys = append(keys, key)
 		}

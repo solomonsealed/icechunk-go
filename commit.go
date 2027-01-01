@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -456,7 +457,9 @@ type CommitOptions struct {
 	// Rebase, when the branch moved since the session started, re-applies
 	// this session's changes on the new tip if the intervening commits did
 	// not touch the same chunks or nodes; otherwise the commit fails with a
-	// *ConflictError.
+	// *ConflictError. However often the commit has to rebase, it writes only
+	// those manifests again that take chunks from ones that the other commits
+	// changed.
 	Rebase bool
 	// MaxRebases bounds rebase attempts under contention (default 100).
 	MaxRebases int
@@ -470,14 +473,17 @@ type commitPlan struct {
 	parsed    *Snapshot
 	flushedAt uint64
 	txLog     []byte
-	manifests []manifestFile
+	manifests []*manifestFile // the new ones that the snapshot refers to
 }
 
-// manifestFile is a manifest of the array at path.
+// manifestFile is a new manifest of the array at path.
 type manifestFile struct {
-	id   ManifestID
-	path string
-	data []byte // the file of a new one
+	id      ManifestID
+	path    string
+	data    []byte
+	refs    int
+	extents []ChunkRange
+	stored  bool // whether an attempt at the commit has uploaded it
 }
 
 // Commit writes the session's changes as a new snapshot and moves the
@@ -548,8 +554,26 @@ func (s *Session) commit(ctx context.Context, message string, opts *CommitOption
 	if maxRebases <= 0 {
 		maxRebases = defaultMaxRebases
 	}
-	base, baseID := s.snap, s.id
-	for rebases := 0; ; rebases++ {
+	base, baseID, rebases := s.snap, s.id, 0
+	// rebase moves base on to the tip where conflict found the branch, unless
+	// the commits up to there touch what this session changed.
+	rebase := func(conflict *ConflictError) error {
+		if !opts.Rebase || rebases == maxRebases {
+			return conflict
+		}
+		rebases++
+		if err := s.checkRebase(ctx, baseID, conflict.Actual); err != nil {
+			return err
+		}
+		tip, err := s.repo.Snapshot(ctx, conflict.Actual)
+		if err != nil {
+			return err
+		}
+		base, baseID = tip, conflict.Actual
+		return nil
+	}
+	arrays := map[NodeID]*arraySplits{} // see buildCommit
+	for {
 		// As upstream, a disabled flag fails the commit before it uploads
 		// anything, whatever the repository's status; the repo info update
 		// below checks the flags again.
@@ -568,6 +592,16 @@ func (s *Session) commit(ctx context.Context, message string, opts *CommitOption
 		}
 		if err := info.featureFlags().require(flags...); err != nil {
 			return SnapshotID{}, err
+		}
+		// If the branch has moved already, an attempt on base would write its
+		// files for nothing. A repo info file that does not list base is an old
+		// one, though, and one that is not online refuses the update below.
+		tip, ok := info.Branches[s.branch]
+		if _, listed := info.snapshot(baseID); ok && tip != baseID && listed && info.Status.Availability == "online" {
+			if err := rebase(&ConflictError{Branch: s.branch, Expected: baseID, Actual: tip}); err != nil {
+				return SnapshotID{}, err
+			}
+			continue
 		}
 		md := opts.Metadata
 		if opts.Rebase {
@@ -591,7 +625,7 @@ func (s *Session) commit(ctx context.Context, message string, opts *CommitOption
 		if err != nil {
 			return SnapshotID{}, err
 		}
-		plan, err := s.buildCommit(ctx, base, message, metadata, rewrite)
+		plan, err := s.buildCommit(ctx, base, message, metadata, rewrite, arrays)
 		if err != nil {
 			return SnapshotID{}, err
 		}
@@ -621,14 +655,10 @@ func (s *Session) commit(ctx context.Context, message string, opts *CommitOption
 			return nil
 		})
 		var conflict *ConflictError
-		if errors.As(err, &conflict) && opts.Rebase && rebases < maxRebases {
-			if err := s.checkRebase(ctx, baseID, conflict.Actual); err != nil {
+		if errors.As(err, &conflict) {
+			if err := rebase(conflict); err != nil {
 				return SnapshotID{}, err
 			}
-			if base, err = s.repo.Snapshot(ctx, conflict.Actual); err != nil {
-				return SnapshotID{}, err
-			}
-			baseID = conflict.Actual
 			continue
 		}
 		if err != nil {
@@ -650,10 +680,10 @@ func (s *Session) commit(ctx context.Context, message string, opts *CommitOption
 	}
 }
 
-// upload writes the files of a commit, several at once. Nothing refers to them
-// until the repo info file does. The snapshot goes last all the same: wherever
-// an upload fails, a snapshot in the storage has its manifests and its
-// transaction log there.
+// upload writes the files of a commit, several at once, except the manifests
+// that an earlier attempt has written. Nothing refers to them until the repo
+// info file does. The snapshot goes last all the same: wherever an upload fails,
+// a snapshot in the storage has its manifests and its transaction log there.
 func (s *Session) upload(ctx context.Context, w storage.Writer, plan *commitPlan) error {
 	r, ws := s.repo, s.repo.writeSettings()
 	put := func(ctx context.Context, what, key, fileType string, data []byte) error {
@@ -662,18 +692,21 @@ func (s *Session) upload(ctx context.Context, w storage.Writer, plan *commitPlan
 		}
 		return nil
 	}
-	n := len(plan.manifests)
+	manifests := slices.DeleteFunc(slices.Clone(plan.manifests), func(m *manifestFile) bool { return m.stored })
+	n := len(manifests)
 	next, stop := ahead(ctx, n+1, r.requests(), r.aheadBytes(), func(i int) int64 {
 		if i == n {
 			return int64(len(plan.txLog))
 		}
-		return int64(len(plan.manifests[i].data))
+		return int64(len(manifests[i].data))
 	}, func(ctx context.Context, i int) (struct{}, error) {
 		if i == n {
 			return struct{}{}, put(r.req(ctx), "transaction log", "transactions/"+plan.id.String(), fileTypeTransactionLog, plan.txLog)
 		}
-		m := plan.manifests[i]
-		return struct{}{}, put(r.reqArray(ctx, m.path), "manifest", manifestsPrefix+m.id.String(), fileTypeManifest, m.data)
+		m := manifests[i]
+		err := put(r.reqArray(ctx, m.path), "manifest", manifestsPrefix+m.id.String(), fileTypeManifest, m.data)
+		m.stored = err == nil
+		return struct{}{}, err
 	})
 	defer stop()
 	for range n + 1 {
@@ -687,8 +720,9 @@ func (s *Session) upload(ctx context.Context, w storage.Writer, plan *commitPlan
 // buildCommit computes the files of a commit applying the session's changes
 // on top of base, rewriting every manifest when rewrite is set. It fails
 // with a *ConflictError if base contradicts the changes (which only happens
-// when rebasing).
-func (s *Session) buildCommit(ctx context.Context, base *Snapshot, message string, metadata []rawMetadataItem, rewrite bool) (*commitPlan, error) {
+// when rebasing). arrays holds, by node, what the attempts at this commit have
+// made for the arrays that change.
+func (s *Session) buildCommit(ctx context.Context, base *Snapshot, message string, metadata []rawMetadataItem, rewrite bool, arrays map[NodeID]*arraySplits) (*commitPlan, error) {
 	cs := s.cs
 	baseNodes, err := base.Nodes()
 	if err != nil {
@@ -813,25 +847,21 @@ func (s *Session) buildCommit(ctx context.Context, base *Snapshot, message strin
 		}
 		return nil
 	}
-	// write stores entries, the chunks of array n, in a new manifest whose
-	// extents are their bounding box, as upstream writes them.
-	write := func(n *Node, entries []chunkEntry) (ManifestRef, error) {
-		sort.Slice(entries, func(i, j int) bool { return compareCoords(entries[i].coords, entries[j].coords) < 0 })
-		mid := randomID12()
-		data, err := encodeManifest(mid, n.ID, entries)
-		if err != nil {
-			return ManifestRef{}, err
-		}
-		plan.manifests = append(plan.manifests, manifestFile{id: mid, path: n.Path, data: data})
-		files = append(files, ManifestFileInfo{ID: mid, SizeBytes: uint64(len(data)), NumChunkRefs: uint32(len(entries))})
-		return ManifestRef{ID: mid, Extents: boundingBox(entries)}, nil
+	// use adds a new manifest to the snapshot. Its extents are the box around
+	// its chunks, as upstream writes them.
+	use := func(m *manifestFile) ManifestRef {
+		plan.manifests = append(plan.manifests, m)
+		files = append(files, ManifestFileInfo{ID: m.id, SizeBytes: uint64(len(m.data)), NumChunkRefs: uint32(m.refs)})
+		return ManifestRef{ID: m.id, Extents: m.extents}
 	}
-	// The arrays that change, by their index in nodes, and the manifests that
-	// their chunks move out of. Those are read ahead, in the order in which
-	// splitManifests takes them.
-	changed := map[int]*arraySplits{}
-	var stale []manifestFile
-	for i, n := range nodes {
+	// The manifests to read for the arrays that change. They are read ahead, in
+	// the order in which splitManifests takes them.
+	type staleManifest struct {
+		id   ManifestID
+		path string
+	}
+	var stale []staleManifest
+	for _, n := range nodes {
 		if n.Type != ArrayNode {
 			continue
 		}
@@ -839,14 +869,20 @@ func (s *Session) buildCommit(ctx context.Context, base *Snapshot, message strin
 		if _, updated := cs.updatedArrays[n.ID]; !updated && len(edits) == 0 && !rewrite {
 			continue
 		}
-		as, err := s.splitArray(n, edits, rewrite)
+		size, err := splitSizes(s.config, n)
 		if err != nil {
 			return nil, err
 		}
-		changed[i] = as
+		splits := manifestSplits{size: size, shape: n.Array.Shape}
+		as := arrays[n.ID]
+		if as == nil || !as.equal(splits) {
+			as = splitArray(n, splits, edits, rewrite)
+			arrays[n.ID] = as
+		}
+		as.onto(n.Array)
 		for _, mr := range n.Array.Manifests {
-			if !as.keeps(mr) {
-				stale = append(stale, manifestFile{id: mr.ID, path: n.Path})
+			if as.reads(mr) {
+				stale = append(stale, staleManifest{mr.ID, n.Path})
 			}
 		}
 	}
@@ -861,7 +897,7 @@ func (s *Session) buildCommit(ctx context.Context, base *Snapshot, message strin
 			continue
 		}
 		a := n.Array
-		as := changed[i]
+		as := arrays[n.ID]
 		if as == nil {
 			for _, mr := range a.Manifests {
 				if err := keep(mr); err != nil {
@@ -870,11 +906,10 @@ func (s *Session) buildCommit(ctx context.Context, base *Snapshot, message strin
 			}
 			continue
 		}
-		refs, err := as.splitManifests(n, next, keep, write)
+		refs, err := as.splitManifests(n, next, keep, use)
 		if err != nil {
 			return nil, err
 		}
-		delete(changed, i) // its chunks are encoded
 		sort.Slice(refs, func(i, j int) bool { return compareExtents(refs[i].Extents, refs[j].Extents) < 0 })
 		// A copy: n belongs to the base snapshot or to the session.
 		c, ca := *n, *a
@@ -952,6 +987,10 @@ type manifestSplits struct {
 	shape []DimensionShape
 }
 
+func (ms manifestSplits) equal(other manifestSplits) bool {
+	return slices.Equal(ms.size, other.size) && slices.Equal(ms.shape, other.shape)
+}
+
 func (ms manifestSplits) index(d int, c uint32) uint32 {
 	if ms.size[d] == 0 {
 		return 0
@@ -959,13 +998,13 @@ func (ms manifestSplits) index(d int, c uint32) uint32 {
 	return c / ms.size[d]
 }
 
-// key names the split holding chunk coords.
-func (ms manifestSplits) key(coords []uint32) string {
-	idx := make([]uint32, len(coords))
+// appendKey appends the key of the split holding chunk coords to b: the
+// coordsKey of its indices.
+func (ms manifestSplits) appendKey(b []byte, coords []uint32) []byte {
 	for d, c := range coords {
-		idx[d] = ms.index(d, c)
+		b = binary.BigEndian.AppendUint32(b, ms.index(d, c))
 	}
-	return coordsKey(idx)
+	return b
 }
 
 // within returns the key of the split holding all of extents, if one does.
@@ -987,36 +1026,69 @@ func (ms manifestSplits) within(extents []ChunkRange) (string, bool) {
 }
 
 // arraySplits are the splits of an array that the commit changes or rewrites,
-// with its edits.
+// with its edits and its new manifests. A commit that has to rebase makes
+// another attempt, from the manifests that the array has in the snapshot that it
+// rebases onto. The edits are still the same, so a new manifest is used again if
+// the ones that it was made from are still there (see onto).
 type arraySplits struct {
 	manifestSplits
 	rewrite bool
 	edits   map[string]chunkEntry
-	dirty   map[string]bool         // the splits with an edit
-	written map[string][]chunkEntry // the chunks that the edits write in each
+	dirty   map[string]bool // the splits with an edit
+
+	// The new manifests: of the splits written anew, and of the parts that the
+	// manifests across splits have in clean ones.
+	merged map[string]*mergedManifest
+	parts  []*manifestFile
+	// Which manifests the array has now across splits, and inside each split that
+	// is written anew (see appendManifestRef).
+	across []byte
+	inside map[string][]byte
+	// What is left to make: the manifests of these splits, which hold their edits
+	// already, and whether parts is.
+	left      map[string]*newManifest
+	partsLeft bool
 }
 
-// splitArray returns the splits of array n, in its new shape, by the rules of
-// the session.
-func (s *Session) splitArray(n *Node, edits map[string]chunkEntry, rewrite bool) (*arraySplits, error) {
-	size, err := splitSizes(s.config, n)
-	if err != nil {
-		return nil, err
+// mergedManifest is the new manifest of a split that is written anew, nil if no
+// chunk is left there, and which manifests inside the split it was made from.
+type mergedManifest struct {
+	file *manifestFile
+	from []byte
+}
+
+// splitArray returns the splits of array n with its edits.
+func splitArray(n *Node, splits manifestSplits, edits map[string]chunkEntry, rewrite bool) *arraySplits {
+	as := &arraySplits{manifestSplits: splits, rewrite: rewrite, edits: edits, dirty: map[string]bool{}}
+	as.listEdits(n.Array)
+	for k := range as.left {
+		as.dirty[k] = true
 	}
-	as := &arraySplits{
-		manifestSplits: manifestSplits{size: size, shape: n.Array.Shape}, rewrite: rewrite,
-		edits: edits, dirty: map[string]bool{}, written: map[string][]chunkEntry{},
-	}
-	for _, e := range edits {
-		if n.Array.validChunkCoord(e.coords) {
-			k := as.key(e.coords)
-			as.dirty[k] = true
-			if e.ref != nil {
-				as.written[k] = append(as.written[k], e)
-			}
+	return as
+}
+
+// listEdits sets left to the splits with an edit that have no new manifest yet.
+// The lists take memory, so they are there only until the manifests are made.
+func (as *arraySplits) listEdits(a *ArrayInfo) {
+	as.left = map[string]*newManifest{}
+	var key []byte
+	for _, e := range as.edits {
+		if !a.validChunkCoord(e.coords) {
+			continue
+		}
+		key = as.appendKey(key[:0], e.coords)
+		if as.merged[string(key)] != nil {
+			continue
+		}
+		nm := as.left[string(key)]
+		if nm == nil { // or each edit allocates a string
+			nm = &newManifest{}
+			as.left[string(key)] = nm
+		}
+		if e.ref != nil {
+			nm.edits = append(nm.edits, e)
 		}
 	}
-	return as, nil
 }
 
 // isDirty reports whether the chunks of split k go to one new manifest.
@@ -1029,71 +1101,177 @@ func (as *arraySplits) keeps(mr ManifestRef) bool {
 	return ok && !as.isDirty(k)
 }
 
+// onto prepares for an attempt on a snapshot in which the array is a. It drops
+// those new manifests that may come out differently now: the one of a split takes
+// refs from the manifests inside the split and from any across splits, and each
+// of parts from one across splits. It looks at splits with edits only, because a
+// rewrite, which makes others anew too, never rebases.
+func (as *arraySplits) onto(a *ArrayInfo) {
+	var across []byte
+	inside := map[string][]byte{}
+	for _, mr := range a.Manifests {
+		if k, ok := as.within(mr.Extents); !ok {
+			across = appendManifestRef(across, mr)
+		} else if as.isDirty(k) {
+			inside[k] = appendManifestRef(inside[k], mr)
+		}
+	}
+	if as.merged == nil || !bytes.Equal(as.across, across) {
+		as.merged, as.parts, as.partsLeft = map[string]*mergedManifest{}, nil, true
+	}
+	as.across, as.inside = across, inside
+	missing := false
+	for k := range as.dirty {
+		if m := as.merged[k]; m == nil || !bytes.Equal(m.from, inside[k]) {
+			delete(as.merged, k)
+			missing = true
+		}
+	}
+	if missing && len(as.left) == 0 { // the first attempt has them from splitArray
+		as.listEdits(a)
+	}
+}
+
+// appendManifestRef appends to b what tells mr from any other manifest: files
+// never change, so that is its id, and its extents.
+func appendManifestRef(b []byte, mr ManifestRef) []byte {
+	b = append(b, mr.ID[:]...)
+	b = binary.BigEndian.AppendUint32(b, uint32(len(mr.Extents)))
+	for _, r := range mr.Extents {
+		b = binary.BigEndian.AppendUint32(binary.BigEndian.AppendUint32(b, r.From), r.To)
+	}
+	return b
+}
+
+// reads reports whether the new manifests that are left to make take refs from
+// a manifest of the array.
+func (as *arraySplits) reads(mr ManifestRef) bool {
+	if k, ok := as.within(mr.Extents); ok {
+		return as.isDirty(k) && as.merged[k] == nil
+	}
+	return as.partsLeft || len(as.left) > 0
+}
+
 // splitManifests returns the manifests of array n, which the commit changes
 // or rewrites, as upstream's flush_existing_node writes them: split by
 // split of its new shape, the chunks of a split go to one new manifest when
 // the commit edits one of them, or when rewrite is set. A split that stays
 // clean keeps each of the array's manifests that lies within it (calling
 // keep), and gets a new manifest for the part of each other manifest that
-// it holds. next returns the manifests that are not kept, one after the
-// other, and write stores the chunks of a new manifest.
+// it holds. next returns the manifests that reads asks for, one after the
+// other. use is called with each new manifest, also of an earlier attempt.
 func (as *arraySplits) splitManifests(n *Node, next func() (*Manifest, error),
-	keep func(ManifestRef) error, write func(*Node, []chunkEntry) (ManifestRef, error)) ([]ManifestRef, error) {
-	a := n.Array
-	merged := as.written // the chunks of the splits written anew
+	keep func(ManifestRef) error, use func(*manifestFile) ManifestRef) ([]ManifestRef, error) {
 	// The part of manifest i in a clean split k.
 	type part struct {
 		split    string
 		manifest int
 	}
-	parts := map[part][]chunkEntry{}
+	parts := map[part]*newManifest{}
 	var refs []ManifestRef
-	for i, mr := range a.Manifests {
+	for i, mr := range n.Array.Manifests {
 		if as.keeps(mr) {
 			if err := keep(mr); err != nil {
 				return nil, err
 			}
 			refs = append(refs, mr)
+		}
+		if !as.reads(mr) {
 			continue
 		}
 		m, err := next()
 		if err != nil {
 			return nil, err
 		}
-		err = m.forEach(n.ID, func(coords []uint32, ref *ChunkRef) error {
-			if !mr.contains(coords) || !a.validChunkCoord(coords) {
-				return nil
-			}
-			k := as.key(coords)
-			if !as.isDirty(k) {
-				p := part{k, i}
-				parts[p] = append(parts[p], chunkEntry{coords: coords, ref: ref})
-			} else if _, edited := as.edits[coordsKey(coords)]; !edited {
-				merged[k] = append(merged[k], chunkEntry{coords: coords, ref: ref})
-			}
-			return nil
-		})
+		runs, err := as.splitRefs(m, n, mr)
 		if err != nil {
 			return nil, err
+		}
+		for k, run := range runs {
+			switch {
+			case !as.isDirty(k):
+				if as.partsLeft {
+					parts[part{k, i}] = &newManifest{runs: []*refRun{run}}
+				}
+			case as.left[k] != nil:
+				as.left[k].runs = append(as.left[k].runs, run)
+			case as.merged[k] == nil: // of a rewrite
+				as.left[k] = &newManifest{runs: []*refRun{run}}
+			}
 		}
 	}
-	for _, k := range slices.Sorted(maps.Keys(merged)) {
-		mr, err := write(n, merged[k])
+	for _, k := range slices.Sorted(maps.Keys(as.left)) {
+		file, err := as.left[k].file(n)
 		if err != nil {
 			return nil, err
 		}
-		refs = append(refs, mr)
+		as.merged[k] = &mergedManifest{file: file, from: as.inside[k]}
+		delete(as.left, k)
 	}
 	for _, p := range slices.SortedFunc(maps.Keys(parts), func(x, y part) int {
 		return cmp.Or(strings.Compare(x.split, y.split), cmp.Compare(x.manifest, y.manifest))
 	}) {
-		mr, err := write(n, parts[p])
+		file, err := parts[p].file(n)
 		if err != nil {
 			return nil, err
 		}
-		refs = append(refs, mr)
+		as.parts = append(as.parts, file)
+	}
+	as.partsLeft = false
+	for _, k := range slices.Sorted(maps.Keys(as.merged)) {
+		if file := as.merged[k].file; file != nil {
+			refs = append(refs, use(file))
+		}
+	}
+	for _, file := range as.parts {
+		refs = append(refs, use(file))
 	}
 	return refs, nil
+}
+
+// splitRefs returns the refs of array n in manifest m, which mr points at, by
+// the split that they are in. Those of chunks that the session changed, or that
+// are outside the array's shape, are left out.
+func (as *arraySplits) splitRefs(m *Manifest, n *Node, mr ManifestRef) (runs map[string]*refRun, err error) {
+	defer recoverFormat(&err)
+	runs = map[string]*refRun{}
+	am, ok := m.arrayManifest(n.ID)
+	if !ok {
+		return runs, nil
+	}
+	var cr fbs.ChunkRef
+	var coords, last []uint32
+	var key, split []byte
+	var run *refRun // of the last ref that was not left out, whose split is split
+	sorted := true
+	for i := range vecLen(am.RefsLength(), m.buf) {
+		am.Refs(&cr, i)
+		coords, last = appendIndex(last[:0], &cr), coords
+		sorted = sorted && (i == 0 || compareCoords(last, coords) < 0)
+		if !mr.contains(coords) || !n.Array.validChunkCoord(coords) {
+			continue
+		}
+		if len(as.edits) > 0 {
+			key = appendCoordsKey(key[:0], coords)
+			if _, edited := as.edits[string(key)]; edited {
+				continue
+			}
+		}
+		if key = as.appendKey(key[:0], coords); run == nil || !bytes.Equal(key, split) {
+			split = append(split[:0], key...)
+			if run = runs[string(split)]; run == nil {
+				run = &refRun{m: m, am: am}
+				runs[string(split)] = run
+			}
+		}
+		run.refs = append(run.refs, int32(i))
+	}
+	if !sorted { // no writer does that, and lookups may miss such a ref
+		for _, run := range runs {
+			run.sort()
+		}
+	}
+	return runs, nil
 }
 
 // compareExtents orders manifest refs by their extents.
@@ -1238,22 +1416,6 @@ func ancestors(path string) []string {
 		}
 	}
 	return out
-}
-
-// boundingBox returns the manifest extents covering entries.
-func boundingBox(entries []chunkEntry) []ChunkRange {
-	nd := len(entries[0].coords)
-	ext := make([]ChunkRange, nd)
-	for d := range ext {
-		ext[d] = ChunkRange{From: ^uint32(0)}
-	}
-	for _, e := range entries {
-		for d, c := range e.coords {
-			ext[d].From = min(ext[d].From, c)
-			ext[d].To = max(ext[d].To, c+1)
-		}
-	}
-	return ext
 }
 
 // checkRebase verifies that the commits between base and the new tip did

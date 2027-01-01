@@ -141,7 +141,8 @@ and either can append to a repository the other wrote.
   a caller can stop early with bounded memory. `Session.FS`, also a Go
   addition, makes a read-only session's snapshot an `io/fs` file system of
   those keys, for `fs.WalkDir`, `http.FileServerFS` or zarr-go's
-  `FSStore`; its files read chunks by range. `icezarr.NewStore` makes a
+  `FSStore`; its files read chunks by range, and read ahead in a chunk that
+  is read in order. `icezarr.NewStore` makes a
   session a zarr-go store, as icechunk-python's `session.store` is a
   zarr-python store, so zarr-go's own `OpenArray`, `CreateArray`, groups,
   `Append`, `Resize` and `SetAttributes` work on a repository. Creating a
@@ -227,7 +228,9 @@ and either can append to a repository the other wrote.
   first 5 retries immediate, then backing off from 50 ms up to 30 s). With
   `CommitOptions{Rebase: true}` a
   commit whose branch moved is re-applied on the new tip unless the
-  intervening transaction logs touched the same nodes or chunks. Like
+  intervening transaction logs touched the same nodes or chunks. It writes
+  only those manifests again that take chunks from ones that the other commits
+  changed. Like
   upstream, such commits record the rebases they took in their metadata
   (`"__icechunk": {"rebase_attempts": n}`).
 - Commit metadata is stored as JSON values (upstream parses it as JSON):
@@ -399,9 +402,10 @@ a time.
 
 `Repository` is safe for concurrent use and meant to be long-lived. It caches
 decoded snapshots and manifests (256 MiB by default), also those that it wrote
-in commits. Manifests are searched in place in their flatbuffer, never expanded
-into per-ref Go structs, which avoids the memory blowup that per-ref objects
-cause on large manifests.
+in commits. Manifests are searched in place in their flatbuffer, and a commit
+copies the references that stay from there to the new ones. They are never
+expanded into per-ref Go structs, which avoids the memory blowup that per-ref
+objects cause on large manifests.
 
 ## Cloudflare Workers
 
@@ -528,6 +532,13 @@ virtual ones once per byte range, inline ones once per manifest.
   with upstream's, network filesystems such as NFS are not supported for
   concurrent writers (nor tested here). Use object storage for anything
   shared. Taking turns on one directory works and is tested.
+- `storage.NewLocal` leaves it to the system when files reach the disk, as
+  icechunk-python does. If the power fails soon after a commit, the repository
+  may name files that are empty or missing. `storage.NewLocalDurable` returns
+  from each write once the file and its name are on the disk. On a busy
+  consumer SSD that added about 0.1 s to a commit and 4 ms for each chunk. File
+  systems without a journal, such as exFAT, can still lose the file `repo`
+  then, whose last version is in `overwritten/`.
 - The SDK sets the `User-Agent` for requests through `storage/gcsstore`
   and `storage/azurestore`.
 - Not decoded: storage transformers (Icechunk arrays are Zarr v3).

@@ -27,12 +27,15 @@ import (
 // session is refused, since its keys change under it.
 //
 // The file system implements fs.ReadFileFS, fs.ReadDirFS and fs.StatFS,
-// and its files io.ReaderAt and io.Seeker. Each Read and ReadAt of a chunk
-// reads just that range of it, as Store.GetRange does, so a range request
-// through http.ServeContent reads only the bytes it serves; ReadFile reads
-// a chunk with one request, and a bufio.Reader saves requests for small
-// reads. A missing name is fs.ErrNotExist; any other failure, such as a
-// storage or decoding error, is returned as itself, in an *fs.PathError.
+// and its files io.ReaderAt, io.Seeker and io.WriterTo. ReadFile reads a
+// chunk with one request, and io.Copy and os.CopyFS with one for each 8 MiB.
+// ReadAt reads just its range of a chunk, as Store.GetRange does, and so does
+// the first Read after Open or Seek. Reads that follow read ahead: each
+// request asks for as much as all before it, up to 8 MiB, which the file
+// holds. So http.ServeContent serves a chunk, or a range of one, with few
+// requests for at most about twice the bytes. A missing name is
+// fs.ErrNotExist; any other failure, such as a storage or decoding error, is
+// returned as itself, in an *fs.PathError.
 func (s *Session) FS(ctx context.Context) (fs.FS, error) {
 	if s.Writable() {
 		return nil, errors.New("icechunk: FS needs a read-only session: a writable session's keys change under it")
@@ -336,7 +339,13 @@ type file struct {
 	e      entry
 	off    int64
 	closed bool
+
+	ahead []byte // the bytes of a chunk from off on that Read has read ahead
+	run   int64  // how many Read has asked for since Open or Seek
 }
+
+// maxReadAhead bounds what Read reads ahead, and so what an open file holds.
+const maxReadAhead = 8 << 20
 
 func (fl *file) Stat() (fs.FileInfo, error) { return fl.e.info, nil }
 
@@ -344,14 +353,55 @@ func (fl *file) Close() error {
 	if fl.closed {
 		return &fs.PathError{Op: "close", Path: fl.name, Err: fs.ErrClosed}
 	}
-	fl.closed = true
+	fl.closed, fl.ahead = true, nil
 	return nil
 }
 
+// Read fills p, unless the file ends, with what has been read ahead and then
+// with one request, which may read ahead (see FS).
 func (fl *file) Read(p []byte) (int, error) {
-	n, err := fl.readAt("read", p, fl.off)
+	if fl.closed || fl.e.ref == nil {
+		n, err := fl.readAt("read", p, fl.off)
+		fl.off += int64(n)
+		return n, err
+	}
+	n := copy(p, fl.ahead)
+	fl.ahead = fl.ahead[n:]
 	fl.off += int64(n)
-	return n, err
+	if n == len(p) {
+		return n, nil
+	}
+	fl.ahead = nil // so as not to hold it beside the next
+	rest := fl.e.info.size - fl.off
+	if rest <= 0 {
+		return n, io.EOF
+	}
+	want := int64(len(p) - n)
+	if fl.run > 0 {
+		want = max(want, min(max(fl.run, 32<<10), maxReadAhead))
+	}
+	want = min(want, rest)
+	data, err := fl.f.read("read", fl.name, fl.e, fl.off, want)
+	if err != nil {
+		return n, err
+	}
+	fl.run += want
+	m := copy(p[n:], data)
+	if m < len(data) {
+		fl.ahead = data[m:]
+	}
+	fl.off += int64(m)
+	if n += m; n < len(p) {
+		return n, io.EOF
+	}
+	return n, nil
+}
+
+// WriteTo implements io.WriterTo for io.Copy, which wants all that is left
+// and so need not start small.
+func (fl *file) WriteTo(w io.Writer) (int64, error) {
+	fl.run = max(fl.run, maxReadAhead)
+	return io.Copy(w, struct{ io.Reader }{fl})
 }
 
 func (fl *file) ReadAt(p []byte, off int64) (int, error) {
@@ -406,6 +456,11 @@ func (fl *file) Seek(offset int64, whence int) (int64, error) {
 	}
 	if offset < 0 {
 		return 0, &fs.PathError{Op: "seek", Path: fl.name, Err: fs.ErrInvalid}
+	}
+	if skip := offset - fl.off; 0 < skip && skip < int64(len(fl.ahead)) {
+		fl.ahead, fl.run = fl.ahead[skip:], 0
+	} else if skip != 0 {
+		fl.ahead, fl.run = nil, 0
 	}
 	fl.off = offset
 	return offset, nil
