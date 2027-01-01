@@ -81,8 +81,7 @@ type snapshotStats struct {
 	VirtualLocations []locationStats `json:"virtual_locations"`
 }
 
-// statsOf reads the manifests of the arrays at or below path, one at a
-// time, and no chunk.
+// statsOf reads the manifests of the arrays at or below path, and no chunk.
 func statsOf(ctx context.Context, s *icechunk.Session, path string) (*snapshotStats, error) {
 	path = "/" + strings.Trim(path, "/")
 	nodes, err := s.Nodes()

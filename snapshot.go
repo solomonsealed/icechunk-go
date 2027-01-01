@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"sort"
 	"strings"
@@ -272,20 +273,45 @@ func (s *Snapshot) Metadata() (md map[string]any, err error) {
 // ManifestFiles lists every manifest file referenced by the snapshot.
 func (s *Snapshot) ManifestFiles() (out []ManifestFileInfo, err error) {
 	defer recoverFormat(&err)
-	if n := s.root.ManifestFilesV2Length(); n > 0 {
-		var mf fbs.ManifestFileInfoV2
-		for i := 0; i < n; i++ {
-			s.root.ManifestFilesV2(&mf, i)
-			out = append(out, ManifestFileInfo{ID: idFrom12(mf.Id(nil)), SizeBytes: mf.SizeBytes(), NumChunkRefs: mf.NumChunkRefs()})
-		}
-		return out, nil
-	}
-	var mf fbs.ManifestFileInfo
-	for i := 0; i < s.root.ManifestFilesLength(); i++ {
-		s.root.ManifestFiles(&mf, i)
-		out = append(out, ManifestFileInfo{ID: idFrom12(mf.Id(nil)), SizeBytes: mf.SizeBytes(), NumChunkRefs: mf.NumChunkRefs()})
+	n, file := s.manifestFiles()
+	for i := range n {
+		out = append(out, file(i))
 	}
 	return out, nil
+}
+
+// manifestFiles returns how many manifest files the snapshot lists, and a
+// function that decodes what it says of the i-th one.
+func (s *Snapshot) manifestFiles() (n int, file func(i int) ManifestFileInfo) {
+	if n := s.root.ManifestFilesV2Length(); n > 0 {
+		return n, func(i int) ManifestFileInfo {
+			var mf fbs.ManifestFileInfoV2
+			s.root.ManifestFilesV2(&mf, i)
+			return ManifestFileInfo{ID: idFrom12(mf.Id(nil)), SizeBytes: mf.SizeBytes(), NumChunkRefs: mf.NumChunkRefs()}
+		}
+	}
+	return s.root.ManifestFilesLength(), func(i int) ManifestFileInfo {
+		var mf fbs.ManifestFileInfo
+		s.root.ManifestFiles(&mf, i)
+		return ManifestFileInfo{ID: idFrom12(mf.Id(nil)), SizeBytes: mf.SizeBytes(), NumChunkRefs: mf.NumChunkRefs()}
+	}
+}
+
+// manifestSize returns the size of the file of manifest id, for ahead. The
+// format has the files sorted by id. One that is not found there counts as larger
+// than any other.
+func (s *Snapshot) manifestSize(id ManifestID) int64 {
+	size := uint64(math.MaxInt64)
+	func() {
+		var err error
+		defer recoverFormat(&err)
+		n, file := s.manifestFiles()
+		i := sort.Search(n, func(i int) bool { f := file(i); return bytes.Compare(f.ID[:], id[:]) >= 0 })
+		if i < n && file(i).ID == id {
+			size = file(i).SizeBytes
+		}
+	}()
+	return fileSize(size)
 }
 
 // info returns the commit summary; parent comes from the file (v1 only).

@@ -1458,8 +1458,12 @@ func (s *Session) checkRebase(ctx context.Context, base, tip SnapshotID) error {
 		_, array := s.cs.updatedArrays[n]
 		return deleted || group || array
 	}
+	next, stop := ahead(ctx, len(between), s.repo.requests(), 0, unknownSize, func(ctx context.Context, i int) ([]byte, error) {
+		return s.repo.getMetadata(s.repo.req(ctx), "transactions/"+between[i].String())
+	})
+	defer stop()
 	for _, id := range between {
-		raw, err := s.repo.getMetadata(s.repo.req(ctx), "transactions/"+id.String())
+		raw, err := next()
 		if isNotFound(err) {
 			return conflict(fmt.Sprintf("the transaction log of commit %s is missing", id))
 		}

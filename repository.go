@@ -76,7 +76,8 @@ type Options struct {
 	// refused once it has decompressed to the limit and at most a block
 	// (128 KiB) more. A file made to evade that, with a zstd window larger
 	// than the limit or in several frames, can cost about three times the
-	// limit in memory before it is refused. The limit does not bound chunks.
+	// limit in memory before it is refused. The limit is for each file, and a
+	// call may have Concurrency of them in memory. It does not bound chunks.
 	MaxMetadataSize int64
 
 	// RepoInfoTTL is how long a fetched repo info file (branches, tags and
@@ -88,8 +89,9 @@ type Options struct {
 
 	// Concurrency bounds parallel chunk reads and writes per call of the
 	// arrays that icezarr.OpenArray and icezarr.CreateArray open without
-	// options of their own, and the requests that a commit makes at once for
-	// the manifests that it reads and writes. Zero means 16.
+	// options of their own, and the requests that a commit, a listing of
+	// chunks, Diff or ChunkStorageStats makes at once for metadata files. Zero
+	// means 16.
 	Concurrency int
 
 	// Attribution labels every request to the object store (sent as the

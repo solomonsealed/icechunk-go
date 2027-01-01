@@ -31,9 +31,10 @@ func (s ChunkStorageStats) TotalBytes() uint64 { return s.NonVirtualBytes() + s.
 
 // ChunkStorageStats returns the storage taken by the chunks of every
 // snapshot reachable from a branch or tag, as upstream's
-// Repository.chunk_storage_stats. It reads each of their manifests once and
-// no chunk. Snapshots that no ref reaches, such as those of a reset branch,
-// are left out.
+// Repository.chunk_storage_stats. It reads the snapshots and then each of
+// their manifests once, up to Options.Concurrency files at a time, and no
+// chunk. Snapshots that no ref reaches, such as those of a reset branch, are
+// left out.
 //
 // As upstream, the chunk ids, and the locations and ranges of virtual
 // chunks, already counted are held in memory, and a spec v1 repository's
@@ -44,53 +45,73 @@ func (r *Repository) ChunkStorageStats(ctx context.Context) (ChunkStorageStats, 
 	if err != nil {
 		return stats, err
 	}
+	files, unread := r.manifestsOf(ctx, snapshots)
 	type virtualRange struct {
 		location       string
 		offset, length uint64
 	}
-	manifests := map[ManifestID]bool{}
 	native := map[ChunkID]bool{}
 	virtual := map[virtualRange]bool{}
-	for _, id := range snapshots {
-		snap, err := r.Snapshot(ctx, id)
+	next, stop := ahead(ctx, len(files), r.requests(), r.aheadBytes(), func(i int) int64 { return fileSize(files[i].SizeBytes) },
+		func(ctx context.Context, i int) (*Manifest, error) { return r.manifest(ctx, files[i].ID) })
+	defer stop()
+	for _, f := range files {
+		m, err := next()
 		if err != nil {
 			return stats, err
 		}
-		files, err := snap.ManifestFiles()
-		if err != nil {
-			return stats, err
-		}
-		for _, f := range files {
-			if manifests[f.ID] {
-				continue
-			}
-			manifests[f.ID] = true
-			m, err := r.manifest(ctx, f.ID)
-			if err != nil {
-				return stats, err
-			}
-			err = m.forEachRef(func(ref *ChunkRef) {
-				switch ref.Kind {
-				case NativeChunk:
-					if !native[ref.ID] {
-						native[ref.ID] = true
-						stats.NativeBytes += ref.Length
-					}
-				case VirtualChunk:
-					if k := (virtualRange{ref.Location, ref.Offset, ref.Length}); !virtual[k] {
-						virtual[k] = true
-						stats.VirtualBytes += ref.Length
-					}
-				case InlineChunk:
-					stats.InlinedBytes += uint64(len(ref.Inline))
+		err = m.forEachRef(func(ref *ChunkRef) {
+			switch ref.Kind {
+			case NativeChunk:
+				if !native[ref.ID] {
+					native[ref.ID] = true
+					stats.NativeBytes += ref.Length
 				}
-			})
-			if err != nil {
-				return stats, fmt.Errorf("icechunk: manifest %s: %w", f.ID, err)
+			case VirtualChunk:
+				if k := (virtualRange{ref.Location, ref.Offset, ref.Length}); !virtual[k] {
+					virtual[k] = true
+					stats.VirtualBytes += ref.Length
+				}
+			case InlineChunk:
+				stats.InlinedBytes += uint64(len(ref.Inline))
+			}
+		})
+		if err != nil {
+			return stats, fmt.Errorf("icechunk: manifest %s: %w", f.ID, err)
+		}
+	}
+	return stats, unread
+}
+
+// manifestsOf lists the manifests of snapshots, each once, in the order of the
+// first snapshots that have them. If a snapshot cannot be read, it returns the
+// error and the manifests of those before it.
+func (r *Repository) manifestsOf(ctx context.Context, snapshots []SnapshotID) (files []ManifestFileInfo, err error) {
+	seen := map[ManifestID]bool{}
+	// Nothing tells the size of a snapshot before it is read. It counts as the
+	// largest one so far.
+	var largest int64
+	next, stop := aheadFrom(ctx, len(snapshots), 1, r.requests(), r.aheadBytes(), func(int) int64 { return largest },
+		func(ctx context.Context, i int) (*Snapshot, error) { return r.Snapshot(ctx, snapshots[i]) })
+	defer stop()
+	for range snapshots {
+		snap, err := next()
+		if err != nil {
+			return files, err
+		}
+		largest = max(largest, int64(len(snap.buf)))
+		listed, err := snap.ManifestFiles()
+		if err != nil {
+			return files, err
+		}
+		for _, f := range listed {
+			if !seen[f.ID] {
+				seen[f.ID] = true
+				files = append(files, f)
 			}
 		}
 	}
-	return stats, nil
+	return files, nil
 }
 
 // reachableSnapshots lists the snapshots that the branches and tags reach,

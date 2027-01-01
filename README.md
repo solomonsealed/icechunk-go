@@ -397,8 +397,9 @@ Splitting bounds what each commit rewrites. Committing the 10,000 chunks of
 a 100 × 100 chunk grid one at a time writes 1.05 GB of manifests unsplit
 (the last one 211 KB, about 21 bytes per chunk reference), 287 MB with
 64 × 64 splits and 26 MB with 16 × 16 splits, whose manifests stay under
-5.5 KB. A commit reads and writes up to `Options.Concurrency` (16) manifests at
-a time.
+5.5 KB. Commits, listings of chunks, `Diff` and `ChunkStorageStats` make up to
+`Options.Concurrency` (16) requests at a time for manifests and other metadata
+files.
 
 `Repository` is safe for concurrent use and meant to be long-lived. It caches
 decoded snapshots and manifests (256 MiB by default), also those that it wrote
@@ -446,7 +447,7 @@ icechunk-go stats  -all ./repo              # chunk storage of every snapshot a 
 icechunk-go chunks -json ./repo temperature # one chunk ref a line
 ```
 
-`stats` reads manifests only, one at a time, never chunks. Per array it
+`stats` reads manifests only, never chunks. Per array it
 gives the manifests and their bytes, and the chunk refs and their bytes
 by kind (inline, native, virtual), then the totals and the virtual chunks
 grouped by the directory of their objects; `-json` uses the field names

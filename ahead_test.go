@@ -7,6 +7,8 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/solomonsealed/icechunk-go/storage"
 )
 
 // ahead hands results out in order, whichever call ends first, and makes no
@@ -86,4 +88,101 @@ func TestAheadStop(t *testing.T) {
 			t.Errorf("the calls begun are %v, want %v", begun, want)
 		}
 	})
+}
+
+// With a limit that grows from one, a caller that stops early has made fewer
+// calls for nothing than it has taken results. The sizes of the calls may depend
+// on the results before.
+func TestAheadFrom(t *testing.T) {
+	const n, limit, large = 30, 8, 16
+	for taken := 1; taken <= n; taken++ {
+		synctest.Test(t, func(t *testing.T) {
+			last := -1
+			begun := make([]bool, n)
+			next, stop := aheadFrom(t.Context(), n, 1, limit, 6, func(int) int64 {
+				if last < large {
+					return 0
+				}
+				return 2 // three calls at once
+			}, func(_ context.Context, i int) (int, error) {
+				begun[i] = true
+				time.Sleep(time.Second)
+				return i, nil
+			})
+			for i := range taken {
+				v, err := next()
+				if v != i || err != nil {
+					t.Errorf("result %d is %d, %v", i, v, err)
+				}
+				last = v
+			}
+			synctest.Wait()
+			want := min(2*taken-1, taken+limit-1, n)
+			if taken > large+limit { // the calls that were begun as small ones have ended
+				want = min(taken+2, n)
+			}
+			got := 0
+			for _, b := range begun {
+				if b {
+					got++
+				}
+			}
+			if got > want || taken <= large+1 && got < want {
+				t.Errorf("after %d results, %d calls have begun, want %d", taken, got, want)
+			}
+			stop()
+		})
+	}
+}
+
+// CheckRebase checks the commits after base on a branch as the commit of a
+// session does that has written the chunk of the array at path at coords, or
+// nothing if path is "".
+func CheckRebase(ctx context.Context, r *Repository, branch string, base SnapshotID, path string, coords ...uint32) error {
+	s, err := r.ReadonlySession(ctx, AtBranch(branch))
+	if err != nil {
+		return err
+	}
+	w := &Session{repo: r, branch: branch, cs: newChangeSet()}
+	if path != "" {
+		n, err := s.Node(path)
+		if err != nil {
+			return err
+		}
+		w.cs.chunks[n.ID] = map[string]chunkEntry{coordsKey(coords): {coords: coords}}
+	}
+	return w.checkRebase(ctx, base, s.id)
+}
+
+// SetManifestSizes makes the snapshot at the tip of main give each of its
+// manifests a size of so many bytes.
+func SetManifestSizes(t *testing.T, st storage.Writer, size uint64) {
+	t.Helper()
+	ctx := t.Context()
+	repo, err := Open(ctx, st, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := repo.ReadonlySession(ctx, AtBranch("main"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	files, err := s.snap.ManifestFiles()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range files {
+		files[i].SizeBytes = size
+	}
+	nodes, err := s.snap.Nodes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := encodeSnapshot(&snapshotSpec{id: s.id, manifestFiles: files, nodes: nodes})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Put(ctx, snapshotsPrefix+s.id.String(), raw, nil); err != nil {
+		t.Fatal(err)
+	}
 }

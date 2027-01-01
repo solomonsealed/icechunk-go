@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"syscall/js"
+
+	"github.com/solomonsealed/icechunk-go/storage"
 )
 
 var (
@@ -18,7 +20,8 @@ var (
 
 // Await blocks the calling goroutine until promise settles, returning its
 // value or its rejection as an error. It must not be called from inside a
-// js.FuncOf callback; call it from a goroutine.
+// js.FuncOf callback; call it from a goroutine. When ctx ends, it returns ctx's
+// error and leaves the promise to the runtime.
 func Await(ctx context.Context, promise js.Value) (js.Value, error) {
 	type result struct {
 		v   js.Value
@@ -26,22 +29,27 @@ func Await(ctx context.Context, promise js.Value) (js.Value, error) {
 	}
 	ch := make(chan result, 1) // buffered: JS callbacks must never block
 	var onOK, onErr js.Func
+	release := func() { onOK.Release(); onErr.Release() }
 	onOK = js.FuncOf(func(_ js.Value, args []js.Value) any {
+		release()
 		ch <- result{v: arg(args, 0)}
 		return nil
 	})
 	onErr = js.FuncOf(func(_ js.Value, args []js.Value) any {
+		release()
 		ch <- result{err: jsError(arg(args, 0))}
 		return nil
 	})
-	promise.Call("then", onOK, onErr)
-	release := func() { onOK.Release(); onErr.Release() }
+	settled := promise.Call("then", onOK, onErr)
 	select {
 	case r := <-ch:
-		release()
 		return r.v, r.err
 	case <-ctx.Done():
-		go func() { <-ch; release() }()
+		// A Worker drops what is pending when it has answered, and then nothing
+		// would ever release the callbacks.
+		if r, ok := storage.Scope(ctx).(*Request); ok {
+			r.WaitUntil(settled)
+		}
 		return js.Undefined(), ctx.Err()
 	}
 }
