@@ -1,6 +1,7 @@
 package icechunk
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -77,7 +78,9 @@ type Options struct {
 
 	// RepoInfoTTL is how long a fetched repo info file (branches, tags and
 	// the snapshot graph of spec v2 repos) is reused before refetching. Zero
-	// refetches on every ref lookup, which always observes the latest commits.
+	// asks for it on every ref lookup, which always observes the latest commits.
+	// Most stores send the file only if it has changed since the last time, and
+	// it is decoded again only then.
 	RepoInfoTTL time.Duration
 
 	// Concurrency bounds parallel chunk reads and writes per call of the
@@ -119,6 +122,8 @@ type Repository struct {
 	info      *RepoInfo // the newest file seen
 	infoAt    time.Time // when it was, zero to read the file again
 	refreshes uint64    // calls of Refresh
+
+	repoInfoRead storage.LastRead // so that stores need not send it again
 }
 
 // cacheKey names a snapshot, a manifest, the file of a manifest that was not
@@ -180,30 +185,48 @@ func (r *Repository) Storage() storage.Storage { return r.storage }
 // read-only.
 func (r *Repository) Options() Options { return r.opts }
 
+// repoInfoReq is req for reading the repo info file, which the store need not
+// send if it is as it was read last.
+func (r *Repository) repoInfoReq(ctx context.Context) context.Context {
+	return storage.WithLastRead(r.req(ctx), &r.repoInfoRead)
+}
+
 func (r *Repository) fetchRepoInfo(ctx context.Context) (*RepoInfo, error) {
-	raw, err := r.storage.Get(r.req(ctx), repoInfoPath, nil)
+	raw, err := r.storage.Get(r.repoInfoReq(ctx), repoInfoPath, nil)
 	if err != nil {
 		if isNotFound(err) {
 			return nil, ErrRepositoryNotFound
 		}
 		return nil, fmt.Errorf("icechunk: reading repo info: %w", err)
 	}
+	r.mu.Lock()
+	last := r.info
+	r.mu.Unlock()
+	if last != nil && last.file != nil && bytes.Equal(raw, last.file) {
+		return last, nil // decoded already
+	}
 	info, err := parseRepoInfo(raw, r.opts.MaxMetadataSize)
 	if err != nil {
+		r.repoInfoRead.Reset() // it may have been damaged on the way
 		return nil, fmt.Errorf("icechunk: parsing repo info: %w", err)
 	}
+	info.file = raw
 	return info, nil
 }
 
 // RepoInfo returns the decoded repo info file of a spec v2 repository,
-// refetching it when older than Options.RepoInfoTTL.
+// refetching it when older than Options.RepoInfoTTL. The caller may change what
+// it gets, but for the metadata of the snapshots (see SnapshotInfo.Metadata).
 func (r *Repository) RepoInfo(ctx context.Context) (*RepoInfo, error) {
 	info, _, err := r.repoInfo(ctx)
-	return info, err
+	if err != nil {
+		return nil, err
+	}
+	return info.clone(), nil
 }
 
-// repoInfo is RepoInfo, and reports whether info was kept from an earlier
-// request.
+// repoInfo is RepoInfo for lookups, which share info while the file stays the
+// same, and only read it. kept reports whether info is from an earlier request.
 func (r *Repository) repoInfo(ctx context.Context) (info *RepoInfo, kept bool, err error) {
 	if r.spec < 2 {
 		return nil, false, fmt.Errorf("icechunk: spec v%d repositories have no repo info file", r.spec)
@@ -252,11 +275,11 @@ func (r *Repository) Refresh() {
 // Config returns the stored repository configuration (spec v2 only), e.g.
 // inline chunk threshold, manifest splitting and virtual chunk containers.
 func (r *Repository) Config(ctx context.Context) (any, error) {
-	info, err := r.RepoInfo(ctx)
+	info, _, err := r.repoInfo(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return info.Config, nil
+	return cloneValue(info.Config), nil
 }
 
 // OpsLog yields the operations log of a spec v2 repository, newest first,
@@ -265,7 +288,7 @@ func (r *Repository) Config(ctx context.Context) (any, error) {
 // previous file, kept in overwritten/, for older ones.
 func (r *Repository) OpsLog(ctx context.Context) iter.Seq2[Update, error] {
 	return func(yield func(Update, error) bool) {
-		info, err := r.RepoInfo(ctx)
+		info, _, err := r.repoInfo(ctx)
 		seen := map[string]bool{}
 		file := "" // the older repo info file being read
 		for {
@@ -378,7 +401,7 @@ func (r *Repository) LookupBranch(ctx context.Context, name string) (SnapshotID,
 	if r.spec == 1 {
 		return r.readV1Ref(ctx, v1BranchKey(name), name)
 	}
-	info, err := r.RepoInfo(ctx)
+	info, _, err := r.repoInfo(ctx)
 	if err != nil {
 		return SnapshotID{}, err
 	}
@@ -404,7 +427,7 @@ func (r *Repository) LookupTag(ctx context.Context, name string) (SnapshotID, er
 		}
 		return r.readV1Ref(ctx, v1TagKey(name), name)
 	}
-	info, err := r.RepoInfo(ctx)
+	info, _, err := r.repoInfo(ctx)
 	if err != nil {
 		return SnapshotID{}, err
 	}
@@ -421,7 +444,7 @@ func (r *Repository) ListBranches(ctx context.Context) ([]string, error) {
 	if r.spec == 1 {
 		return r.listV1Refs(ctx, "branch.")
 	}
-	info, err := r.RepoInfo(ctx)
+	info, _, err := r.repoInfo(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -433,7 +456,7 @@ func (r *Repository) ListTags(ctx context.Context) ([]string, error) {
 	if r.spec == 1 {
 		return r.listV1Refs(ctx, "tag.")
 	}
-	info, err := r.RepoInfo(ctx)
+	info, _, err := r.repoInfo(ctx)
 	if err != nil {
 		return nil, err
 	}

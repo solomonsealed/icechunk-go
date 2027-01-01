@@ -16,21 +16,8 @@ import (
 
 // GetVersion implements storage.Writer: the version is the object's ETag.
 func (r *R2) GetVersion(ctx context.Context, key string) ([]byte, string, error) {
-	if err := r.check(); err != nil {
-		return nil, "", err
-	}
-	obj, err := r.call(ctx, "get", r.prefix+key)
-	if err != nil {
-		return nil, "", fmt.Errorf("r2: get %s: %w", key, err)
-	}
-	if obj.IsNull() || obj.IsUndefined() {
-		return nil, "", fmt.Errorf("%w: %s", storage.ErrNotFound, key)
-	}
-	buf, err := Await(ctx, obj.Call("arrayBuffer"))
-	if err != nil {
-		return nil, "", fmt.Errorf("r2: reading %s: %w", key, err)
-	}
-	return bytesOf(buf), obj.Get("etag").String(), nil
+	obj, err := storage.ReadIfChanged(ctx, r, key, nil, r.get)
+	return obj.Data, obj.Version, err
 }
 
 // Put implements storage.Writer with R2Bucket.put; conditions are passed as
@@ -118,18 +105,14 @@ func (r *R2) Delete(ctx context.Context, key string) error {
 
 // GetVersion implements storage.Writer: the version is the object's ETag.
 func (s *S3) GetVersion(ctx context.Context, key string) ([]byte, string, error) {
-	resp, err := fetch(ctx, func() (s3req.Request, error) { return s3req.Get(&s.cfg, key, nil, time.Now()) }, nil, nil)
-	if err != nil {
-		return nil, "", fmt.Errorf("fetch %s: %w", key, err)
-	}
-	data, err := checkResponse(key, resp, nil, s.notFound)
+	obj, err := storage.ReadIfChanged(ctx, s, key, nil, s.get)
 	if err != nil {
 		return nil, "", err
 	}
-	if resp.etag == "" {
+	if obj.Version == "" {
 		return nil, "", fmt.Errorf("s3: %s: response has no ETag; conditional writes are impossible", key)
 	}
-	return data, strings.Trim(strings.TrimPrefix(resp.etag, "W/"), `"`), nil
+	return obj.Data, strings.Trim(strings.TrimPrefix(obj.Version, "W/"), `"`), nil
 }
 
 // Put implements storage.Writer with a SigV4-signed PutObject. As
