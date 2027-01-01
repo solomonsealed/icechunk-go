@@ -18,6 +18,7 @@ func TestMemoryContract(t *testing.T) {
 
 func TestLocalContract(t *testing.T) {
 	storagetest.Run(t, storage.NewLocal(t.TempDir()), storagetest.Options{NoETags: true})
+	storagetest.Run(t, storage.NewLocalDurable(t.TempDir()), storagetest.Options{NoETags: true})
 }
 
 // TestRangeBeyondObject: a range that the object does not hold is an error

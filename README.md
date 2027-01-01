@@ -529,6 +529,13 @@ virtual ones once per byte range, inline ones once per manifest.
   with upstream's, network filesystems such as NFS are not supported for
   concurrent writers (nor tested here). Use object storage for anything
   shared. Taking turns on one directory works and is tested.
+- `storage.NewLocal` leaves it to the system when files reach the disk, as
+  icechunk-python does. If the power fails soon after a commit, the repository
+  may name files that are empty or missing. `storage.NewLocalDurable` returns
+  from each write once the file and its name are on the disk. On a busy
+  consumer SSD that added about 0.1 s to a commit and 4 ms for each chunk. File
+  systems without a journal, such as exFAT, can still lose the file `repo`
+  then, whose last version is in `overwritten/`.
 - The SDK sets the `User-Agent` for requests through `storage/gcsstore`
   and `storage/azurestore`.
 - Not decoded: storage transformers (Icechunk arrays are Zarr v3).
