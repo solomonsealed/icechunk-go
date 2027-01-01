@@ -71,6 +71,7 @@ type Manifest struct {
 	buf    []byte
 	root   *fbs.Manifest
 	id     ManifestID
+	refs   int // the number of chunk refs, of all arrays
 
 	dictOnce sync.Once
 	dict     *format.DictDecoder
@@ -86,7 +87,11 @@ func parseManifest(raw []byte, limit int64) (m *Manifest, err error) {
 	m = &Manifest{header: h, buf: buf, root: fbs.GetRootAsManifest(buf, 0)}
 	whole(m.root.CheckRequired())
 	m.id = idFrom12(m.root.Id(nil))
-	_ = m.root.ArraysLength()
+	var am fbs.ArrayManifest
+	for i := range m.root.ArraysLength() {
+		m.root.Arrays(&am, i)
+		m.refs += am.RefsLength()
+	}
 	return m, nil
 }
 
@@ -217,38 +222,64 @@ func (m *Manifest) refUnder(am *fbs.ArrayManifest, i int, lead []uint32) (coords
 	if compareLead(&cr, lead) > 0 {
 		return nil, nil, nil
 	}
-	coords = make([]uint32, vecLen(cr.IndexLength(), m.buf))
-	for j := range coords {
-		coords[j] = cr.Index(j)
-	}
+	coords = appendIndex(make([]uint32, 0, vecLen(cr.IndexLength(), m.buf)), &cr)
 	ref, err = m.decodeRef(&cr)
 	return coords, ref, err
 }
 
-func (m *Manifest) decodeRef(cr *fbs.ChunkRef) (*ChunkRef, error) {
-	if id := cr.ChunkId(nil); id != nil {
-		return &ChunkRef{Kind: NativeChunk, ID: idFrom12(id), Offset: cr.Offset(), Length: cr.Length()}, nil
+// appendIndex appends the coordinates of cr to coords.
+func appendIndex(coords []uint32, cr *fbs.ChunkRef) []uint32 {
+	for d := range cr.IndexLength() {
+		coords = append(coords, cr.Index(d))
 	}
-	ref := &ChunkRef{Kind: VirtualChunk, Offset: cr.Offset(), Length: cr.Length()}
+	return coords
+}
+
+func (m *Manifest) decodeRef(cr *fbs.ChunkRef) (*ChunkRef, error) {
+	ref := &ChunkRef{}
+	if err := m.decodeRefTo(ref, cr); err != nil {
+		return nil, err
+	}
+	if ref.Kind == InlineChunk {
+		ref.Inline = append([]byte{}, ref.Inline...)
+	}
+	return ref, nil
+}
+
+// decodeRefTo sets ref to what cr says, for a caller that decodes many in turn.
+// The bytes of an inline chunk stay in the manifest and are read-only. Location
+// keeps its string if cr has the same one, as chunks of one file do, and is left
+// as it was if cr has none.
+func (m *Manifest) decodeRefTo(ref *ChunkRef, cr *fbs.ChunkRef) error {
+	*ref = ChunkRef{Offset: cr.Offset(), Length: cr.Length(), Location: ref.Location}
+	var o fbs.ObjectId12
+	if id := cr.ChunkId(&o); id != nil {
+		ref.Kind, ref.ID = NativeChunk, idFrom12(id)
+		return nil
+	}
 	if comp := cr.CompressedLocationBytes(); comp != nil {
 		loc, err := m.decompressLocation(comp)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		ref.Location = loc
 	} else if loc := cr.Location(); loc != nil {
-		ref.Location = string(loc)
+		if string(loc) != ref.Location {
+			ref.Location = string(loc)
+		}
 	} else if inline := cr.InlineBytes(); inline != nil {
-		return &ChunkRef{Kind: InlineChunk, Inline: append([]byte{}, inline...)}, nil
+		ref.Kind, ref.Inline, ref.Offset, ref.Length = InlineChunk, inline, 0, 0
+		return nil
 	} else {
-		return nil, fmt.Errorf("%w: chunk ref is neither inline, native nor virtual", ErrFormat)
+		return fmt.Errorf("%w: chunk ref is neither inline, native nor virtual", ErrFormat)
 	}
+	ref.Kind = VirtualChunk
 	if etag := cr.ChecksumEtag(); etag != nil {
 		ref.ETag = string(etag)
 	} else if lm := cr.ChecksumLastModified(); lm > 0 {
 		ref.LastModified = time.Unix(int64(lm), 0).UTC()
 	}
-	return ref, nil
+	return nil
 }
 
 // compressionZstdDict is Manifest.compression_algorithm for dictionary zstd.

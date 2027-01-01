@@ -5,6 +5,8 @@ package cfworker
 import (
 	"context"
 	"fmt"
+	"io"
+	"strconv"
 	"strings"
 	"syscall/js"
 	"time"
@@ -55,11 +57,20 @@ func (r *R2) call(ctx context.Context, method string, args ...any) (js.Value, er
 
 // Get implements storage.Storage using R2Bucket.get with range and onlyIf.
 func (r *R2) Get(ctx context.Context, key string, opts *storage.GetOptions) ([]byte, error) {
+	obj, err := storage.ReadIfChanged(ctx, r, key, opts, r.get)
+	return obj.Data, err
+}
+
+func (r *R2) get(ctx context.Context, key string, opts *storage.GetOptions, last storage.Object) (storage.Object, error) {
 	if err := r.check(); err != nil {
-		return nil, err
+		return storage.Object{}, err
 	}
 	o := jsObject.New()
-	conditional := false
+	var unmet error // what it means that onlyIf failed
+	if last.Version != "" {
+		unmet = storage.ErrNotModified
+		o.Set("onlyIf", map[string]any{"etagDoesNotMatch": last.Version})
+	}
 	if opts != nil {
 		if rg := opts.Range; rg != nil {
 			jr := jsObject.New()
@@ -68,7 +79,7 @@ func (r *R2) Get(ctx context.Context, key string, opts *storage.GetOptions) ([]b
 			o.Set("range", jr)
 		}
 		if opts.IfMatch != "" || !opts.IfUnmodifiedSince.IsZero() {
-			conditional = true
+			unmet = storage.ErrPreconditionFailed
 			c := jsObject.New()
 			if opts.IfMatch != "" {
 				c.Set("etagMatches", strings.Trim(opts.IfMatch, `"`))
@@ -83,27 +94,27 @@ func (r *R2) Get(ctx context.Context, key string, opts *storage.GetOptions) ([]b
 	}
 	obj, err := r.call(ctx, "get", r.prefix+key, o)
 	if err != nil {
-		return nil, fmt.Errorf("r2: get %s: %w", key, err)
+		return storage.Object{}, fmt.Errorf("r2: get %s: %w", key, err)
 	}
 	if obj.IsNull() || obj.IsUndefined() {
-		return nil, fmt.Errorf("%w: %s", storage.ErrNotFound, key)
+		return storage.Object{}, fmt.Errorf("%w: %s", storage.ErrNotFound, key)
 	}
 	// A failed onlyIf returns the object's metadata without a body.
 	if obj.Get("arrayBuffer").IsUndefined() {
-		if conditional {
-			return nil, fmt.Errorf("%w: %s", storage.ErrPreconditionFailed, key)
+		if unmet != nil {
+			return storage.Object{}, fmt.Errorf("%w: %s", unmet, key)
 		}
-		return nil, fmt.Errorf("r2: get %s: response has no body", key)
+		return storage.Object{}, fmt.Errorf("r2: get %s: response has no body", key)
 	}
 	buf, err := Await(ctx, obj.Call("arrayBuffer"))
 	if err != nil {
-		return nil, fmt.Errorf("r2: reading %s: %w", key, err)
+		return storage.Object{}, fmt.Errorf("r2: reading %s: %w", key, err)
 	}
 	data := bytesOf(buf)
 	if opts != nil && opts.Range != nil && int64(len(data)) != opts.Range.Length {
-		return nil, fmt.Errorf("r2: %s: asked for %d bytes, got %d", key, opts.Range.Length, len(data))
+		return storage.Object{}, fmt.Errorf("r2: %s: asked for %d bytes, got %d", key, opts.Range.Length, len(data))
 	}
-	return data, nil
+	return storage.Object{Data: data, Version: obj.Get("etag").String()}, nil
 }
 
 // List implements storage.Lister using R2Bucket.list.
@@ -192,10 +203,6 @@ func send(ctx context.Context, r s3req.Request, extra map[string]string, body []
 	if err != nil {
 		return response{}, err
 	}
-	buf, err := Await(ctx, resp.Call("arrayBuffer"))
-	if err != nil {
-		return response{}, err
-	}
 	headers := resp.Get("headers")
 	header := func(name string) string {
 		v := headers.Call("get", name)
@@ -204,14 +211,75 @@ func send(ctx context.Context, r s3req.Request, extra map[string]string, body []
 		}
 		return v.String()
 	}
+	status := resp.Get("status").Int()
+	data, err := readBody(ctx, r, resp, status, header)
+	if err != nil {
+		return response{}, err
+	}
 	return response{
-		status: resp.Get("status").Int(), body: bytesOf(buf),
+		status: status, body: data,
 		etag: header("etag"), lastModified: header("last-modified"), header: header,
 	}, nil
 }
 
+// readBody reads the body of the answer to r, and no more than r asks for
+// (see s3req.ReadBody): an isolate may not have the memory for the whole
+// object, which a server that ignores Range sends.
+func readBody(ctx context.Context, r s3req.Request, resp js.Value, status int, header func(string) string) ([]byte, error) {
+	length, err := strconv.ParseInt(header("content-length"), 10, 64)
+	if err != nil || header("content-encoding") != "" {
+		length = -1 // not stated, or not that of the decoded body
+	}
+	fits := false // nothing has to be left out
+	switch status {
+	case 200:
+		fits = r.Range == nil || r.Range.Offset == 0 && r.Range.Length == length
+	case 206:
+		fits = r.Range != nil && 0 <= length && length <= r.Range.Length
+	}
+	if fits { // in one piece, which takes less CPU time than a stream
+		buf, err := Await(ctx, resp.Call("arrayBuffer"))
+		if err != nil {
+			return nil, err
+		}
+		return bytesOf(buf), nil
+	}
+	body := resp.Get("body")
+	if body.IsNull() {
+		return nil, nil
+	}
+	reader := body.Call("getReader", map[string]any{"mode": "byob"})
+	defer func() { Await(ctx, reader.Call("cancel")) }() // the server may still be sending
+	return s3req.ReadBody(r, status, length, &stream{ctx: ctx, reader: reader})
+}
+
+// stream reads the body of a fetch.
+type stream struct {
+	ctx    context.Context
+	reader js.Value // a ReadableStreamBYOBReader
+	piece  []byte   // what is left of the last piece
+}
+
+func (s *stream) Read(p []byte) (int, error) {
+	for len(s.piece) == 0 {
+		// What has come, up to the size of the array. Workers read no more
+		// than 4 KiB at a time without one, which costs much CPU time.
+		res, err := Await(s.ctx, s.reader.Call("read", jsUint8Array.New(256<<10)))
+		if err != nil {
+			return 0, err
+		}
+		if res.Get("done").Bool() {
+			return 0, io.EOF
+		}
+		s.piece = bytesOf(res.Get("value"))
+	}
+	n := copy(p, s.piece)
+	s.piece = s.piece[n:]
+	return n, nil
+}
+
 func checkResponse(key string, resp response, opts *storage.GetOptions, notFound []int) ([]byte, error) {
-	data, err := s3req.CheckStatus(key, resp.status, resp.body, opts, notFound)
+	data, err := s3req.CheckStatus(key, resp.status, resp.body, notFound)
 	if err == nil {
 		err = s3req.CheckConditions(key, opts, resp.etag, resp.lastModified)
 	}
@@ -234,16 +302,21 @@ func NewHTTP(baseURL string, header map[string]string) *HTTP {
 
 // Get implements storage.Storage.
 func (h *HTTP) Get(ctx context.Context, key string, opts *storage.GetOptions) ([]byte, error) {
-	header, err := s3req.GetHeaders(opts)
+	obj, err := storage.ReadIfChanged(ctx, h, key, opts, h.get)
+	return obj.Data, err
+}
+
+func (h *HTTP) get(ctx context.Context, key string, opts *storage.GetOptions, last storage.Object) (storage.Object, error) {
+	r, err := s3req.GetURL(h.base+"/"+s3req.EscapePath(key), opts)
 	if err != nil {
-		return nil, fmt.Errorf("fetch %s: %w", key, err)
+		return storage.Object{}, fmt.Errorf("fetch %s: %w", key, err)
 	}
-	r := s3req.Request{Method: "GET", URL: h.base + "/" + s3req.EscapePath(key), Header: header}
-	resp, err := fetch(ctx, request(r), h.header, nil)
+	resp, err := fetch(ctx, request(r.IfNoneMatch(last.Version)), h.header, nil)
 	if err != nil {
-		return nil, fmt.Errorf("fetch %s: %w", key, err)
+		return storage.Object{}, fmt.Errorf("fetch %s: %w", key, err)
 	}
-	return checkResponse(key, resp, opts, h.notFound)
+	data, err := checkResponse(key, resp, opts, h.notFound)
+	return storage.Object{Data: data, Version: s3req.Version(resp.etag, resp.lastModified, resp.header("date"))}, err
 }
 
 // S3 reads from an S3-compatible bucket with SigV4-signed fetch requests.
@@ -265,11 +338,20 @@ func NewS3(cfg storage.S3Config) *S3 {
 
 // Get implements storage.Storage.
 func (s *S3) Get(ctx context.Context, key string, opts *storage.GetOptions) ([]byte, error) {
-	resp, err := fetch(ctx, func() (s3req.Request, error) { return s3req.Get(&s.cfg, key, opts, time.Now()) }, nil, nil)
+	obj, err := storage.ReadIfChanged(ctx, s, key, opts, s.get)
+	return obj.Data, err
+}
+
+func (s *S3) get(ctx context.Context, key string, opts *storage.GetOptions, last storage.Object) (storage.Object, error) {
+	resp, err := fetch(ctx, func() (s3req.Request, error) {
+		r, err := s3req.Get(&s.cfg, key, opts, time.Now())
+		return r.IfNoneMatch(last.Version), err
+	}, nil, nil)
 	if err != nil {
-		return nil, fmt.Errorf("fetch %s: %w", key, err)
+		return storage.Object{}, fmt.Errorf("fetch %s: %w", key, err)
 	}
-	return checkResponse(key, resp, opts, s.notFound)
+	data, err := checkResponse(key, resp, opts, s.notFound)
+	return storage.Object{Data: data, Version: resp.etag}, err
 }
 
 // List implements storage.Lister with ListObjectsV2.

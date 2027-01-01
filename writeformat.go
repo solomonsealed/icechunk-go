@@ -164,56 +164,39 @@ func compareCoords(a, b []uint32) int {
 	return len(a) - len(b)
 }
 
-// encodeManifest writes a manifest holding the refs of one array, which
-// must be sorted by coordinates. Locations are stored uncompressed.
-func encodeManifest(id ManifestID, node NodeID, entries []chunkEntry) ([]byte, error) {
-	b := flatbuffers.NewBuilder(1024 + 64*len(entries))
-	refs := make([]flatbuffers.UOffsetT, len(entries))
-	for i, e := range entries {
-		index := u32Vector(b, e.coords)
-		r := e.ref
-		var inline, location, etag flatbuffers.UOffsetT
-		switch r.Kind {
-		case InlineChunk:
-			inline = b.CreateByteVector(r.Inline)
-		case VirtualChunk:
-			location = b.CreateString(r.Location)
-			if r.ETag != "" {
-				etag = b.CreateString(r.ETag)
-			}
+// encodeRef writes the reference of the chunk at coords for a manifest.
+func encodeRef(b *flatbuffers.Builder, coords []uint32, r *ChunkRef) flatbuffers.UOffsetT {
+	index := u32Vector(b, coords)
+	var inline, location, etag flatbuffers.UOffsetT
+	switch r.Kind {
+	case InlineChunk:
+		inline = b.CreateByteVector(r.Inline)
+	case VirtualChunk:
+		location = b.CreateString(r.Location)
+		if r.ETag != "" {
+			etag = b.CreateString(r.ETag)
 		}
-		fbs.ChunkRefStart(b)
-		fbs.ChunkRefAddIndex(b, index)
-		switch r.Kind {
-		case InlineChunk:
-			fbs.ChunkRefAddInline(b, inline)
-		case NativeChunk:
-			fbs.ChunkRefAddOffset(b, r.Offset)
-			fbs.ChunkRefAddLength(b, r.Length)
-			fbs.ChunkRefAddChunkId(b, createID12(b, r.ID))
-		case VirtualChunk:
-			fbs.ChunkRefAddOffset(b, r.Offset)
-			fbs.ChunkRefAddLength(b, r.Length)
-			fbs.ChunkRefAddLocation(b, location)
-			if r.ETag != "" {
-				fbs.ChunkRefAddChecksumEtag(b, etag)
-			} else if !r.LastModified.IsZero() {
-				fbs.ChunkRefAddChecksumLastModified(b, uint32(r.LastModified.Unix()))
-			}
-		}
-		refs[i] = fbs.ChunkRefEnd(b)
 	}
-	refsVec := offsetVector(b, refs)
-	fbs.ArrayManifestStart(b)
-	fbs.ArrayManifestAddNodeId(b, createID8(b, node))
-	fbs.ArrayManifestAddRefs(b, refsVec)
-	arrays := offsetVector(b, []flatbuffers.UOffsetT{fbs.ArrayManifestEnd(b)})
-	fbs.ManifestStart(b)
-	fbs.ManifestAddId(b, createID12(b, id))
-	fbs.ManifestAddArrays(b, arrays)
-	fbs.ManifestAddCompressionAlgorithm(b, 0) // locations stored as plain strings
-	b.FinishWithFileIdentifier(fbs.ManifestEnd(b), fileIdentifier)
-	return format.Encode(format.FileTypeManifest, writeSpecVersion, b.FinishedBytes())
+	fbs.ChunkRefStart(b)
+	fbs.ChunkRefAddIndex(b, index)
+	switch r.Kind {
+	case InlineChunk:
+		fbs.ChunkRefAddInline(b, inline)
+	case NativeChunk:
+		fbs.ChunkRefAddOffset(b, r.Offset)
+		fbs.ChunkRefAddLength(b, r.Length)
+		fbs.ChunkRefAddChunkId(b, createID12(b, r.ID))
+	case VirtualChunk:
+		fbs.ChunkRefAddOffset(b, r.Offset)
+		fbs.ChunkRefAddLength(b, r.Length)
+		fbs.ChunkRefAddLocation(b, location)
+		if r.ETag != "" {
+			fbs.ChunkRefAddChecksumEtag(b, etag)
+		} else if !r.LastModified.IsZero() {
+			fbs.ChunkRefAddChecksumLastModified(b, uint32(r.LastModified.Unix()))
+		}
+	}
+	return fbs.ChunkRefEnd(b)
 }
 
 // txLog lists what a commit changed, for conflict detection and diffs.

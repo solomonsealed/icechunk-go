@@ -170,6 +170,13 @@ and either can append to a repository the other wrote.
   The cloud SDKs live in their own modules. `storage.WithPrefix` roots any of
   them at a prefix, keeping what it can do (writes, copies, modification
   times).
+- **Lookups that ask whether anything has changed**, as icechunk-python's do.
+  Each lookup of a branch, a tag or a snapshot id asks the store for the repo
+  info file of a spec v2 repository, which lists every snapshot, and so shows
+  the latest commit. S3-compatible stores, R2, GCS, Azure and web servers with
+  ETags send the file only if it has changed since the last lookup
+  (`If-None-Match`), and only then is it decoded again. `Options.RepoInfoTTL`
+  saves the requests as well, for programs that can do with an older state.
 - **Request attribution**, as in icechunk 2.3: every request names itself in
   its `User-Agent` header, with the array path and chunk coordinates it is
   for and the optional `Options.Attribution` labels (client, workload,
@@ -392,9 +399,10 @@ a time.
 
 `Repository` is safe for concurrent use and meant to be long-lived. It caches
 decoded snapshots and manifests (256 MiB by default), also those that it wrote
-in commits. Manifests are searched in place in their flatbuffer, never expanded
-into per-ref Go structs, which avoids the memory blowup that per-ref objects
-cause on large manifests.
+in commits. Manifests are searched in place in their flatbuffer, and a commit
+copies the references that stay from there to the new ones. They are never
+expanded into per-ref Go structs, which avoids the memory blowup that per-ref
+objects cause on large manifests.
 
 ## Cloudflare Workers
 
@@ -588,8 +596,8 @@ open an issue, which is worth doing for anything long-lived.
   S3 store (against a fake S3), GCS (against fake-gcs-server), Azure Blob
   Storage (against Azurite) and the R2 binding (workerd's, on Miniflare's
   local R2), each directly and behind `WithPrefix`, for the same answers
-  to missing keys, ranges, conditional reads and
-  writes, deletion, listing, copies and modification times. Memory compares
+  to missing keys, ranges, conditional reads and writes, repeated reads,
+  deletion, listing, copies and modification times. Memory compares
   `IfMatch` with an object's version and `IfUnmodifiedSince` with when it
   was written, as object stores do; local files have no ETag, as upstream's
   local storage has none.

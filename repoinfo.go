@@ -3,6 +3,7 @@ package icechunk
 import (
 	"bytes"
 	"fmt"
+	"maps"
 	"slices"
 	"sort"
 	"strings"
@@ -61,9 +62,10 @@ type SnapshotInfo struct {
 	FlushedAt time.Time
 	Message   string
 	// Metadata holds the commit properties (JSON-compatible values). Treat
-	// it as read-only: the snapshots of a repo info file that stores their
-	// metadata once share the map, and properties that it stores once share
-	// their value. No writer stores them that way.
+	// it as read-only: what later calls return has the same map while the
+	// repo info file does not change. The snapshots of a file that stores
+	// their metadata once share the map too, and properties that it stores
+	// once share their value. No writer stores them that way.
 	Metadata map[string]any
 }
 
@@ -111,6 +113,8 @@ type RepoInfo struct {
 	Updates []Update
 	// RepoBeforeUpdates points at the previous repo file holding older updates.
 	RepoBeforeUpdates string
+
+	file []byte // what it was decoded from, if a read of the same can return it
 }
 
 func microsToTime(us uint64) time.Time {
@@ -383,6 +387,38 @@ func availabilityName(a fbs.RepoAvailability) string {
 		return "offline"
 	}
 	return fmt.Sprintf("unknown(%d)", a)
+}
+
+// clone returns a copy that a caller may change, but for the metadata of its
+// snapshots (see SnapshotInfo.Metadata).
+func (ri *RepoInfo) clone() *RepoInfo {
+	c := *ri
+	c.Branches, c.Tags, c.DeletedTags = maps.Clone(ri.Branches), maps.Clone(ri.Tags), slices.Clone(ri.DeletedTags)
+	c.Snapshots, c.Updates = slices.Clone(ri.Snapshots), slices.Clone(ri.Updates)
+	c.EnabledFeatureFlags, c.DisabledFeatureFlags = slices.Clone(ri.EnabledFeatureFlags), slices.Clone(ri.DisabledFeatureFlags)
+	c.Metadata, _ = cloneValue(ri.Metadata).(map[string]any)
+	c.Config = cloneValue(ri.Config)
+	c.file = nil
+	return &c
+}
+
+// cloneValue copies a value decoded from a FlexBuffer.
+func cloneValue(v any) any {
+	switch v := v.(type) {
+	case map[string]any:
+		m := maps.Clone(v)
+		for k, e := range m {
+			m[k] = cloneValue(e)
+		}
+		return m
+	case []any:
+		l := slices.Clone(v)
+		for i, e := range l {
+			l[i] = cloneValue(e)
+		}
+		return l
+	}
+	return v
 }
 
 // snapshot returns the info for id using binary search over the sorted list.

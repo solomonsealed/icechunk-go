@@ -1,8 +1,8 @@
 // Package storagetest checks a storage against the contracts Icechunk relies
 // on: missing keys, byte ranges, versions and conditional writes,
-// conditional reads, deletion, and, when the storage has them, listing,
-// copies and modification times. Each backend's tests run it, so that what
-// passes on one storage behaves the same on the others, and it runs again
+// conditional and repeated reads, deletion, and, when the storage has them,
+// listing, copies and modification times. Each backend's tests run it, so that
+// what passes on one storage behaves the same on the others, and it runs again
 // behind storage.WithPrefix, which must keep the backend's capabilities.
 // Backends in other modules, such as storage/gcsstore, run it too.
 package storagetest
@@ -181,6 +181,40 @@ func check(t *testing.T, st storage.Storage, o Options) {
 		put(t, key, "changed", nil)
 		_, err = st.Get(ctx, key, &storage.GetOptions{IfMatch: v})
 		failsWith(t, "IfMatch after the object changed", err, storage.ErrPreconditionFailed)
+	})
+
+	// A read with a LastRead returns what one without it does, whether the
+	// object has changed or not.
+	t.Run("repeated reads", func(t *testing.T) {
+		key := "storagetest/repeated"
+		ctx := storage.WithLastRead(ctx, &storage.LastRead{})
+		for _, content := range []string{"one", "two", "two", "", "four"} {
+			version := put(t, key, content, nil)
+			for range 2 {
+				data, err := st.Get(ctx, key, nil)
+				if err != nil || string(data) != content {
+					t.Errorf("Get = %q, %v; want %q", data, err, content)
+				}
+				clear(data) // the caller's own
+				data, v, err := w.GetVersion(ctx, key)
+				if err != nil || string(data) != content || v != version {
+					t.Errorf("GetVersion = %q, %q, %v; want %q, %q", data, v, err, content, version)
+				}
+				clear(data)
+			}
+		}
+		if data, err := st.Get(ctx, key, storage.RangeOf(1, 2)); err != nil || string(data) != "ou" {
+			t.Errorf("ranged Get = %q, %v; want %q", data, err, "ou")
+		}
+		put(t, key+"-other", "other", nil)
+		if data, err := st.Get(ctx, key+"-other", nil); err != nil || string(data) != "other" {
+			t.Errorf("Get of another object = %q, %v", data, err)
+		}
+		if err := w.Delete(ctx, key); err != nil {
+			t.Fatal(err)
+		}
+		_, err := st.Get(ctx, key, nil)
+		failsWith(t, "Get after Delete", err, storage.ErrNotFound)
 	})
 
 	t.Run("delete", func(t *testing.T) {
