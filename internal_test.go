@@ -423,6 +423,36 @@ func PrunedLogsFor(t *testing.T, dir string, id SnapshotID) []string {
 	return out
 }
 
+// A repo info file that is older than the session does not say that the branch
+// has moved. A cache in front of the storage may still have it. The commit goes
+// on then, and the update of the file, which reads it with its version, decides.
+func TestCommitWithOldRepoInfo(t *testing.T) {
+	ctx := context.Background()
+	for _, rebase := range []bool{false, true} {
+		_, mem, _ := flagRepo(t)
+		st := &swapStore{Memory: mem}
+		r, err := Open(ctx, st, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		old, err := mem.Get(ctx, repoInfoPath, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.Transaction(ctx, "main", "one", func(s *Session) error { return s.CreateGroup(ctx, "/one", nil) }, nil); err != nil {
+			t.Fatal(err)
+		}
+		s := flagSession(t, r)
+		if err := s.CreateGroup(ctx, "/two", nil); err != nil {
+			t.Fatal(err)
+		}
+		st.plain = old
+		if _, err := s.Commit(ctx, "two", &CommitOptions{Rebase: rebase}); err != nil {
+			t.Errorf("Rebase %v: %v", rebase, err)
+		}
+	}
+}
+
 // The ops log honours num_updates_per_repo_info_file from the repo config.
 func TestOpsLogLimitFromConfig(t *testing.T) {
 	cfg, err := format.EncodeFlexBuffer(map[string]any{"num_updates_per_repo_info_file": uint64(3)})

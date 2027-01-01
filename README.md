@@ -227,7 +227,9 @@ and either can append to a repository the other wrote.
   first 5 retries immediate, then backing off from 50 ms up to 30 s). With
   `CommitOptions{Rebase: true}` a
   commit whose branch moved is re-applied on the new tip unless the
-  intervening transaction logs touched the same nodes or chunks. Like
+  intervening transaction logs touched the same nodes or chunks. It writes
+  only those manifests again that take chunks from ones that the other commits
+  changed. Like
   upstream, such commits record the rebases they took in their metadata
   (`"__icechunk": {"rebase_attempts": n}`).
 - Commit metadata is stored as JSON values (upstream parses it as JSON):

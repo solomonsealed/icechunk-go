@@ -121,140 +121,199 @@ func randomManifest(t *testing.T, rnd *rand.Rand, enc *zstd.Encoder, dict []byte
 // The refs that a commit copies from old manifests to new ones without decoding
 // them all are the same as if it did: for any manifests, also of several arrays
 // or out of order, and any splits, edits and shape, the new manifests are those
-// that sorting the decoded refs gives.
+// that sorting the decoded refs gives. So they are after a rebase onto other
+// manifests, though only those that take refs from them are made again.
 func TestSplitManifests(t *testing.T) {
-	type written struct {
-		file    []byte
-		refs    int
-		extents []ChunkRange
-	}
 	dict := []byte("s3://bucket/prefix/file-0123456789.nc")
 	enc, err := zstd.NewWriter(nil, zstd.WithEncoderDictRaw(0, dict), zstd.WithEncoderConcurrency(1))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer enc.Close()
+	reused, made := 0, 0
 	for seed := range uint64(200) {
 		rnd := rand.New(rand.NewPCG(seed, 117))
 		nd := rnd.IntN(4)
-		shape := make([]DimensionShape, nd)
-		var dims []any        // the rules of the splits
+		splits := manifestSplits{size: make([]uint32, nd), shape: make([]DimensionShape, nd)}
 		all := [][]uint32{{}} // the chunks of a grid that is larger than the array
 		for d := range nd {
-			shape[d].NumChunks = uint32(1 + rnd.IntN(6))
-			if size := rnd.IntN(4); size > 0 {
-				dims = append(dims, map[string]any{"condition": map[string]any{"Axis": int64(d)}, "num_chunks": int64(size)})
-			}
+			splits.shape[d].NumChunks = uint32(1 + rnd.IntN(6))
+			splits.size[d] = uint32(rnd.IntN(4))
 			var longer [][]uint32
 			for _, c := range all {
-				for i := range shape[d].NumChunks + 1 {
+				for i := range splits.shape[d].NumChunks + 1 {
 					longer = append(longer, append(slices.Clone(c), i))
 				}
 			}
 			all = longer
 		}
-		n := &Node{ID: NodeID{2}, Path: "/a", Type: ArrayNode, Array: &ArrayInfo{Shape: shape}}
-
-		// Each chunk is in one of a few manifests, or in none.
-		at := make([][][]uint32, 1+rnd.IntN(4))
+		split := func(coords []uint32) string { return string(splits.appendKey(nil, coords)) }
+		n := &Node{ID: NodeID{2}, Path: "/a", Type: ArrayNode, Array: &ArrayInfo{Shape: splits.shape}}
 		edits := map[string]chunkEntry{}
-		for _, c := range all {
-			if i := rnd.IntN(len(at) + 1); i < len(at) {
-				at[i] = append(at[i], c)
-			}
-			if rnd.IntN(6) == 0 {
-				e := chunkEntry{coords: c}
-				if rnd.IntN(3) > 0 {
-					e.ref = &ChunkRef{Kind: InlineChunk, Inline: []byte{byte(len(edits))}}
+		if rnd.IntN(4) > 0 {
+			for _, c := range all {
+				if rnd.IntN(6) == 0 {
+					e := chunkEntry{coords: c}
+					if rnd.IntN(3) > 0 {
+						e.ref = &ChunkRef{Kind: InlineChunk, Inline: []byte{byte(len(edits))}}
+					}
+					edits[coordsKey(c)] = e
 				}
-				edits[coordsKey(c)] = e
 			}
 		}
-		var manifests []*Manifest
-		for i, coords := range at {
+
+		// The manifests of the array. No chunk is in two of them. Some hold
+		// chunks of one split only, and the others lie across splits.
+		type manifest struct {
+			ref    ManifestRef
+			m      *Manifest
+			coords [][]uint32
+		}
+		var manifests []manifest
+		add := func() {
+			at := all[rnd.IntN(len(all))]
+			within := rnd.IntN(3) > 0 && n.Array.validChunkCoord(at)
+			var m manifest
+			for _, c := range all {
+				taken := slices.ContainsFunc(manifests, func(m manifest) bool {
+					return slices.ContainsFunc(m.coords, func(o []uint32) bool { return slices.Equal(c, o) })
+				})
+				if !taken && rnd.IntN(3) > 0 && (!within || n.Array.validChunkCoord(c) && split(c) == split(at)) {
+					m.coords = append(m.coords, c)
+				}
+			}
+			if len(m.coords) == 0 {
+				return
+			}
+			m.ref.ID = randomID12()
+			for d := range nd {
+				r := ChunkRange{uint32(rnd.IntN(2)), splits.shape[d].NumChunks + 1} // leaves out chunks, and is beyond the grid
+				if within {
+					r = ChunkRange{at[d], at[d] + 1}
+					for _, c := range m.coords {
+						r = ChunkRange{min(r.From, c[d]), max(r.To, c[d]+1)}
+					}
+				}
+				m.ref.Extents = append(m.ref.Extents, r)
+			}
+			coords := slices.Clone(m.coords)
 			if rnd.IntN(5) == 0 {
 				rnd.Shuffle(len(coords), func(i, j int) { coords[i], coords[j] = coords[j], coords[i] })
 			}
-			manifests = append(manifests, randomManifest(t, rnd, enc, dict, []NodeID{{1}, {2}, {3}}[rnd.IntN(2):], coords))
-			ref := ManifestRef{ID: ManifestID{byte(i)}}
-			for d := range nd {
-				ref.Extents = append(ref.Extents, ChunkRange{uint32(rnd.IntN(2)), shape[d].NumChunks + 1})
+			m.m = randomManifest(t, rnd, enc, dict, []NodeID{{1}, {2}, {3}}[rnd.IntN(2):], coords)
+			if rnd.IntN(9) == 0 {
+				m.m.refs = 0 // it only says how large a buffer to begin with
 			}
-			n.Array.Manifests = append(n.Array.Manifests, ref)
+			manifests = append(manifests, m)
 		}
-		if rnd.IntN(4) == 0 {
-			clear(edits)
-		}
-		s := &Session{config: map[string]any{"manifest": map[string]any{"splitting": map[string]any{"split_sizes": []any{[]any{"any_array", dims}}}}}}
-		as, err := s.splitArray(n, edits, rnd.IntN(3) == 0)
-		if err != nil {
-			t.Fatal(err)
+		for range 1 + rnd.IntN(6) {
+			add()
 		}
 
-		var got []written
-		kept := func(i int) bool { return as.keeps(n.Array.Manifests[i]) } // of an array without dimensions
-		taken := -1
-		_, err = as.splitManifests(n, func() (*Manifest, error) {
-			for taken++; kept(taken); taken++ {
+		as := splitArray(n, splits, edits, rnd.IntN(4) == 0)
+		before := map[string]*manifestFile{} // the new manifests of the last attempt, by what they were made from
+		for attempt := range 4 {
+			if attempt > 0 && as.rewrite {
+				break // no rebase then
 			}
-			return manifests[taken], nil
-		}, func(ManifestRef) error { return nil }, func(_ *Node, nm *newManifest) (ManifestRef, error) {
-			refs := nm.len()
-			file, extents, err := nm.encode(ManifestID{9}, n.ID)
-			got = append(got, written{file, refs, extents})
-			return ManifestRef{}, err
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-
-		// What decoding every ref gives.
-		type part struct {
-			split    string
-			manifest int
-		}
-		parts := map[part][]chunkEntry{}
-		split := func(coords []uint32) string { return string(as.appendKey(nil, coords)) }
-		for _, e := range edits {
-			if e.ref != nil && n.Array.validChunkCoord(e.coords) {
-				p := part{split(e.coords), -1}
-				parts[p] = append(parts[p], e)
+			same := attempt > 0 && (len(manifests) == 0 || rnd.IntN(3) == 0)
+			if attempt > 0 && !same { // another commit replaces one
+				i := rnd.IntN(len(manifests))
+				manifests = slices.Delete(manifests, i, i+1)
+				add()
 			}
-		}
-		for i, m := range manifests {
-			if kept(i) {
-				continue
+			n.Array.Manifests = nil
+			for _, m := range manifests {
+				n.Array.Manifests = append(n.Array.Manifests, m.ref)
 			}
-			err := m.forEach(n.ID, func(coords []uint32, ref *ChunkRef) error {
-				p := part{split(coords), i}
-				if _, edited := edits[coordsKey(coords)]; edited || !n.Array.Manifests[i].contains(coords) || !n.Array.validChunkCoord(coords) {
-					return nil
+			as.onto(n.Array)
+			next := 0
+			var got []*manifestFile
+			_, err := as.splitManifests(n, func() (*Manifest, error) {
+				for next++; !as.reads(manifests[next-1].ref); next++ {
 				}
-				if as.isDirty(p.split) {
-					p.manifest = -1 // one for all chunks of the split
-				}
-				parts[p] = append(parts[p], chunkEntry{coords, ref})
-				return nil
+				return manifests[next-1].m, nil
+			}, func(ManifestRef) error { return nil }, func(m *manifestFile) ManifestRef {
+				got = append(got, m)
+				return ManifestRef{}
 			})
 			if err != nil {
 				t.Fatal(err)
 			}
-		}
-		var want []written
-		for _, p := range slices.SortedFunc(maps.Keys(parts), func(p, q part) int {
-			return cmp.Or(cmp.Compare(min(p.manifest, 0), min(q.manifest, 0)), strings.Compare(p.split, q.split), cmp.Compare(p.manifest, q.manifest))
-		}) {
-			file, extents, err := (&newManifest{edits: parts[p]}).encode(ManifestID{9}, n.ID)
-			if err != nil {
-				t.Fatal(err)
+			if same && next > 0 {
+				t.Errorf("seed %d, attempt %d: manifests are read again, though they are the same", seed, attempt)
 			}
-			want = append(want, written{file, len(parts[p]), extents})
+
+			// What decoding every ref gives.
+			type part struct {
+				split    string
+				manifest int
+			}
+			parts := map[part][]chunkEntry{}
+			for _, e := range edits {
+				if e.ref != nil && n.Array.validChunkCoord(e.coords) {
+					p := part{split(e.coords), -1}
+					parts[p] = append(parts[p], e)
+				}
+			}
+			across, inside := "", map[string]string{}
+			for i, m := range manifests {
+				k, ok := as.within(m.ref.Extents)
+				if !ok {
+					across += m.ref.ID.String()
+				} else if !as.isDirty(k) {
+					continue // it is kept
+				}
+				inside[k] += m.ref.ID.String()
+				err := m.m.forEach(n.ID, func(coords []uint32, ref *ChunkRef) error {
+					p := part{split(coords), i}
+					if _, edited := edits[coordsKey(coords)]; edited || !m.ref.contains(coords) || !n.Array.validChunkCoord(coords) {
+						return nil
+					}
+					if as.isDirty(p.split) {
+						p.manifest = -1 // one for all chunks of the split
+					}
+					parts[p] = append(parts[p], chunkEntry{coords, ref})
+					return nil
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			if len(got) != len(parts) {
+				t.Fatalf("seed %d, attempt %d: %d new manifests, want %d", seed, attempt, len(got), len(parts))
+			}
+			after := map[string]*manifestFile{}
+			for i, p := range slices.SortedFunc(maps.Keys(parts), func(p, q part) int {
+				return cmp.Or(cmp.Compare(min(p.manifest, 0), min(q.manifest, 0)), strings.Compare(p.split, q.split), cmp.Compare(p.manifest, q.manifest))
+			}) {
+				file, extents, err := (&newManifest{edits: parts[p]}).encode(got[i].id, n.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got[i].refs != len(parts[p]) || !slices.Equal(got[i].extents, extents) || !bytes.Equal(got[i].data, file) {
+					t.Fatalf("seed %d, attempt %d: new manifest %d is not the one that decoded refs give", seed, attempt, i)
+				}
+				from := fmt.Sprintf("%x across %s: ", p.split, across)
+				if p.manifest < 0 {
+					from += "all, with " + inside[p.split]
+				} else {
+					from += "part of " + manifests[p.manifest].ref.ID.String()
+				}
+				if m := before[from]; m == got[i] {
+					reused++
+				} else if m != nil {
+					t.Errorf("seed %d, attempt %d: new manifest %d is made again from the same manifests", seed, attempt, i)
+				} else {
+					made++
+				}
+				after[from] = got[i]
+			}
+			before = after
 		}
-		if !slices.EqualFunc(got, want, func(a, b written) bool {
-			return a.refs == b.refs && slices.Equal(a.extents, b.extents) && bytes.Equal(a.file, b.file)
-		}) {
-			t.Fatalf("seed %d: the %d new manifests are not the %d that decoded refs give", seed, len(got), len(want))
-		}
+	}
+	if t.Logf("%d new manifests used again, %d made", reused, made); min(reused, made) < 300 {
+		t.Error("too few")
 	}
 }
 
