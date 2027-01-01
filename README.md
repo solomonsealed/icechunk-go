@@ -399,9 +399,10 @@ a time.
 
 `Repository` is safe for concurrent use and meant to be long-lived. It caches
 decoded snapshots and manifests (256 MiB by default), also those that it wrote
-in commits. Manifests are searched in place in their flatbuffer, never expanded
-into per-ref Go structs, which avoids the memory blowup that per-ref objects
-cause on large manifests.
+in commits. Manifests are searched in place in their flatbuffer, and a commit
+copies the references that stay from there to the new ones. They are never
+expanded into per-ref Go structs, which avoids the memory blowup that per-ref
+objects cause on large manifests.
 
 ## Cloudflare Workers
 
