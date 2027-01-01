@@ -74,7 +74,7 @@ func (r *Repository) Diff(ctx context.Context, from, to Version) (Diff, error) {
 	}
 	b := newDiffBuilder()
 	for _, l := range logs {
-		raw, err := r.storage.Get(r.req(ctx), "transactions/"+l.id.String(), nil)
+		raw, err := r.getMetadata(r.req(ctx), "transactions/"+l.id.String())
 		if err != nil {
 			if l.pruned && isNotFound(err) {
 				continue
@@ -144,7 +144,7 @@ func (r *Repository) diffLogs(ctx context.Context, from, to Version) (fromID, to
 	} else {
 		// One repo info file resolves both versions and holds the history
 		// between them, with what expiration pruned.
-		raw, err := r.storage.Get(r.repoInfoReq(ctx), repoInfoPath, nil)
+		raw, err := r.getMetadata(r.repoInfoReq(ctx), repoInfoPath)
 		if err != nil {
 			if isNotFound(err) {
 				err = ErrRepositoryNotFound

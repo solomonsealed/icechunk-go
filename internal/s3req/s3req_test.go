@@ -143,6 +143,8 @@ func TestReadBodyStops(t *testing.T) {
 		{"object without the range", ranged, 200, 1000 * kib, 0, "outside object of 1024000 bytes", 0},
 		{"longer range", ranged, 206, -1, 0, "sent more than the 10240 bytes asked for", 20 * kib},
 		{"longer range, size stated", ranged, 206, 1 << 50, 0, "sent more than the 10240 bytes asked for", 0},
+		{"object over the limit", Request{Method: "GET", MaxSize: 10 * kib}, 200, -1, 0, "sent more than the 10240 bytes asked for", 20 * kib},
+		{"object over the limit, size stated", Request{Method: "GET", MaxSize: 10 * kib}, 200, 10*kib + 1, 0, "sent more than the 10240 bytes asked for", 0},
 		{"error", ranged, 403, -1, 64 * kib, "", 128 * kib},
 		{"error for a whole object", Request{Method: "GET"}, 503, 1 << 50, 64 * kib, "", 128 * kib},
 		{"HEAD", Request{Method: "HEAD"}, 200, 1 << 50, 0, "", 0},

@@ -255,9 +255,9 @@ func (r *Repository) updateRepo(ctx context.Context, mutate func(doc *repoDoc, b
 				return ctx.Err()
 			}
 		}
-		raw, version, err := w.GetVersion(r.repoInfoReq(ctx), repoInfoPath)
+		raw, version, err := w.GetVersion(r.withMaxSize(r.repoInfoReq(ctx)), repoInfoPath)
 		if err != nil {
-			return fmt.Errorf("icechunk: reading repo info: %w", err)
+			return fmt.Errorf("icechunk: reading repo info: %w", metadataError(err))
 		}
 		doc, err := parseRepoDoc(raw, r.opts.MaxMetadataSize)
 		if err != nil {
@@ -1422,7 +1422,7 @@ func ancestors(path string) []string {
 // not touch what this session changed, using their transaction logs. As
 // upstream, it refuses to when the rebase feature flag is disabled.
 func (s *Session) checkRebase(ctx context.Context, base, tip SnapshotID) error {
-	raw, err := s.repo.storage.Get(s.repo.repoInfoReq(ctx), repoInfoPath, nil)
+	raw, err := s.repo.getMetadata(s.repo.repoInfoReq(ctx), repoInfoPath)
 	if err != nil {
 		return err
 	}
@@ -1459,7 +1459,7 @@ func (s *Session) checkRebase(ctx context.Context, base, tip SnapshotID) error {
 		return deleted || group || array
 	}
 	for _, id := range between {
-		raw, err := s.repo.storage.Get(s.repo.req(ctx), "transactions/"+id.String(), nil)
+		raw, err := s.repo.getMetadata(s.repo.req(ctx), "transactions/"+id.String())
 		if isNotFound(err) {
 			return conflict(fmt.Sprintf("the transaction log of commit %s is missing", id))
 		}

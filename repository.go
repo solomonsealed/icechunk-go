@@ -68,12 +68,15 @@ type Options struct {
 	// decompress to tens of gigabytes. Set it when reading repositories
 	// that are not trusted, or where memory is short.
 	//
-	// A file that declares a larger size is refused unread. One that does
-	// not, as upstream's older releases wrote them, is refused once it has
-	// decompressed to the limit and at most a block (128 KiB) more. A file
-	// made to evade that, with a zstd window larger than the limit or in
-	// several frames, can cost about three times the limit in memory
-	// before it is refused. The limit does not bound chunks.
+	// The storages of this package's module, and others that know
+	// storage.WithMaxSize, stop reading a file that is itself larger than
+	// the limit by more than 1/128 and 1 KiB: no file within the limit is.
+	// A file that declares a larger size is refused without decompressing
+	// it. One that does not, as upstream's older releases wrote them, is
+	// refused once it has decompressed to the limit and at most a block
+	// (128 KiB) more. A file made to evade that, with a zstd window larger
+	// than the limit or in several frames, can cost about three times the
+	// limit in memory before it is refused. The limit does not bound chunks.
 	MaxMetadataSize int64
 
 	// RepoInfoTTL is how long a fetched repo info file (branches, tags and
@@ -164,7 +167,7 @@ func Open(ctx context.Context, st storage.Storage, opts *Options) (*Repository, 
 		return nil, err
 	}
 	// No repo info file: a spec v1 repository is identified by its main branch.
-	if _, err := r.storage.Get(r.req(ctx), v1BranchKey("main"), nil); err != nil {
+	if _, err := r.getMetadata(r.req(ctx), v1BranchKey("main")); err != nil {
 		if isNotFound(err) {
 			return nil, ErrRepositoryNotFound
 		}
@@ -191,8 +194,36 @@ func (r *Repository) repoInfoReq(ctx context.Context) context.Context {
 	return storage.WithLastRead(r.req(ctx), &r.repoInfoRead)
 }
 
+// getMetadata reads the metadata file at key whole. ctx is that of the request
+// (see req). It fails with ErrMetadataTooLarge if the file is larger than one
+// within Options.MaxMetadataSize can be.
+func (r *Repository) getMetadata(ctx context.Context, key string) ([]byte, error) {
+	raw, err := r.storage.Get(r.withMaxSize(ctx), key, nil)
+	return raw, metadataError(err)
+}
+
+// withMaxSize has the storage stop at the most bytes that a metadata file within
+// Options.MaxMetadataSize can have: what zstd cannot compress grows by less than
+// 1/128, and there is the header.
+func (r *Repository) withMaxSize(ctx context.Context) context.Context {
+	limit := r.opts.MaxMetadataSize
+	if limit <= 0 || limit > math.MaxInt64/2 {
+		return ctx
+	}
+	return storage.WithMaxSize(ctx, limit+limit/128+1024)
+}
+
+// metadataError makes the error of a storage that stopped at that size an
+// ErrMetadataTooLarge.
+func metadataError(err error) error {
+	if errors.Is(err, storage.ErrTooLarge) {
+		return fmt.Errorf("%w: %w", ErrMetadataTooLarge, err)
+	}
+	return err
+}
+
 func (r *Repository) fetchRepoInfo(ctx context.Context) (*RepoInfo, error) {
-	raw, err := r.storage.Get(r.repoInfoReq(ctx), repoInfoPath, nil)
+	raw, err := r.getMetadata(r.repoInfoReq(ctx), repoInfoPath)
 	if err != nil {
 		if isNotFound(err) {
 			return nil, ErrRepositoryNotFound
@@ -316,7 +347,7 @@ func (r *Repository) OpsLog(ctx context.Context) iter.Seq2[Update, error] {
 			}
 			seen[prev] = true
 			file = prev
-			raw, gerr := r.storage.Get(r.req(ctx), overwrittenPrefix+prev, nil)
+			raw, gerr := r.getMetadata(r.req(ctx), overwrittenPrefix+prev)
 			if gerr != nil {
 				err = fmt.Errorf("icechunk: reading older repo info %s: %w", prev, gerr)
 				continue
@@ -377,7 +408,7 @@ func (r *Repository) validRefName(name string) error {
 }
 
 func (r *Repository) readV1Ref(ctx context.Context, key, name string) (SnapshotID, error) {
-	raw, err := r.storage.Get(r.req(ctx), key, nil)
+	raw, err := r.getMetadata(r.req(ctx), key)
 	if err != nil {
 		if isNotFound(err) {
 			return SnapshotID{}, fmt.Errorf("%w: %s", ErrRefNotFound, name)
@@ -418,7 +449,7 @@ func (r *Repository) LookupTag(ctx context.Context, name string) (SnapshotID, er
 		return SnapshotID{}, err
 	}
 	if r.spec == 1 {
-		_, err := r.storage.Get(r.req(ctx), v1TagKey(name)+".deleted", nil)
+		_, err := r.getMetadata(r.req(ctx), v1TagKey(name)+".deleted")
 		switch {
 		case err == nil:
 			return SnapshotID{}, fmt.Errorf("%w: tag %s was deleted", ErrRefNotFound, name)
@@ -642,7 +673,7 @@ func (r *Repository) resolve(ctx context.Context, v Version) (SnapshotID, *RepoI
 // Snapshot fetches (or returns cached) snapshot id.
 func (r *Repository) Snapshot(ctx context.Context, id SnapshotID) (*Snapshot, error) {
 	v, err := r.cache.Get(ctx, cacheKey{kind: 's', id: id}, func() (any, int64, error) {
-		raw, err := r.storage.Get(r.req(ctx), snapshotsPrefix+id.String(), nil)
+		raw, err := r.getMetadata(r.req(ctx), snapshotsPrefix+id.String())
 		if err != nil {
 			if isNotFound(err) {
 				return nil, 0, fmt.Errorf("%w: %s", ErrSnapshotNotFound, id)
@@ -705,7 +736,7 @@ func (r *Repository) manifestFile(ctx context.Context, id ManifestID) ([]byte, e
 	if file, ok := r.cache.Take(cacheKey{kind: 'f', id: id}); ok {
 		return file.([]byte), nil
 	}
-	file, err := r.storage.Get(r.req(ctx), manifestsPrefix+id.String(), nil)
+	file, err := r.getMetadata(r.req(ctx), manifestsPrefix+id.String())
 	if err != nil {
 		return nil, fmt.Errorf("icechunk: reading manifest %s: %w", id, err)
 	}

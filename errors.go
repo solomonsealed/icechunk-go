@@ -51,7 +51,7 @@ var (
 	// ErrFormat wraps errors for malformed or unsupported on-disk data.
 	ErrFormat = format.ErrFormat
 	// ErrMetadataTooLarge means a metadata file decompresses to more than
-	// Options.MaxMetadataSize.
+	// Options.MaxMetadataSize, or is itself larger than one that does not.
 	ErrMetadataTooLarge = format.ErrTooLarge
 )
 

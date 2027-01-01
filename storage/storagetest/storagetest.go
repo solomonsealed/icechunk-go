@@ -1,9 +1,9 @@
 // Package storagetest checks a storage against the contracts Icechunk relies
 // on: missing keys, byte ranges, versions and conditional writes,
-// conditional and repeated reads, deletion, and, when the storage has them,
-// listing, copies and modification times. Each backend's tests run it, so that
-// what passes on one storage behaves the same on the others, and it runs again
-// behind storage.WithPrefix, which must keep the backend's capabilities.
+// conditional and repeated reads, size limits, deletion, and, when the storage
+// has them, listing, copies and modification times. Each backend's tests run it,
+// so that what passes on one storage behaves the same on the others, and it runs
+// again behind storage.WithPrefix, which must keep the backend's capabilities.
 // Backends in other modules, such as storage/gcsstore, run it too.
 package storagetest
 
@@ -25,6 +25,8 @@ type Options struct {
 	// with storage.ErrPreconditionFailed whatever it holds, as upstream's
 	// local storage does.
 	NoETags bool
+	// NoMaxSize means that reads ignore the limit of storage.WithMaxSize.
+	NoMaxSize bool
 }
 
 // Run checks st, which must implement storage.Writer, using keys under
@@ -216,6 +218,35 @@ func check(t *testing.T, st storage.Storage, o Options) {
 		_, err := st.Get(ctx, key, nil)
 		failsWith(t, "Get after Delete", err, storage.ErrNotFound)
 	})
+
+	if !o.NoMaxSize {
+		t.Run("size limits", func(t *testing.T) {
+			key := "storagetest/limited"
+			v := put(t, key, "0123456789", nil)
+			for _, limit := range []int64{0, 10, 11} {
+				ctx := storage.WithMaxSize(ctx, limit)
+				if data, err := st.Get(ctx, key, nil); err != nil || string(data) != "0123456789" {
+					t.Errorf("Get of 10 bytes, limit %d: %q, %v", limit, data, err)
+				}
+				if data, version, err := w.GetVersion(ctx, key); err != nil || string(data) != "0123456789" || version != v {
+					t.Errorf("GetVersion of 10 bytes, limit %d: %q, %q, %v", limit, data, version, err)
+				}
+			}
+			ctx := storage.WithMaxSize(ctx, 9)
+			data, err := st.Get(ctx, key, nil)
+			failsWith(t, "Get of 10 bytes, limit 9", err, storage.ErrTooLarge)
+			if data != nil {
+				t.Errorf("Get of 10 bytes, limit 9: %q", data)
+			}
+			_, _, err = w.GetVersion(ctx, key)
+			failsWith(t, "GetVersion of 10 bytes, limit 9", err, storage.ErrTooLarge)
+			if data, err := st.Get(ctx, key, storage.RangeOf(0, 10)); err != nil || string(data) != "0123456789" {
+				t.Errorf("Get of a range of 10 bytes, limit 9: %q, %v", data, err)
+			}
+			_, err = st.Get(ctx, key+"-missing", nil)
+			failsWith(t, "Get of a missing object", err, storage.ErrNotFound)
+		})
+	}
 
 	t.Run("delete", func(t *testing.T) {
 		key := "storagetest/delete"

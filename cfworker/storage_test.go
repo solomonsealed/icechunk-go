@@ -110,6 +110,7 @@ func newFakeR2(t *testing.T) *fakeR2 {
 			o := jsObject.New()
 			o.Set("key", key)
 			o.Set("etag", "e"+strconv.Itoa(f.n))
+			o.Set("size", args[1].Length())
 			o.Set("uploaded", jsDate.New())
 			meta := jsObject.New()
 			if m := opts.Get("customMetadata"); m.Type() == js.TypeObject {
