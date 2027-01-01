@@ -74,11 +74,29 @@ type Lister interface {
 
 // Local reads objects from a directory on the local filesystem.
 type Local struct {
-	root string
+	root    string
+	durable bool
+
+	mu      sync.Mutex
+	newDirs []string // directories that a durable Put made, whose names may not be on the disk
 }
 
-// NewLocal returns a Storage reading from the directory root.
+// NewLocal returns a Storage reading from the directory root. Like
+// icechunk-python, it leaves it to the system when the files that it writes
+// reach the disk. After a power cut, the last commits of a repository may name
+// files that are empty or missing (see NewLocalDurable).
 func NewLocal(root string) *Local { return &Local{root: root} }
+
+// NewLocalDurable is NewLocal with a Put that returns once the object and its
+// name are on the disk. A power cut then leaves a repository as it was after a
+// commit, and takes back no commit that has returned. Each object costs two
+// flushes of the disk, which take milliseconds on an SSD and tens of them on a
+// hard drive.
+//
+// This is as good as the file system. One without a journal, such as exFAT,
+// replaces a file in two steps, so that a power cut can take the repo info
+// file; the one before it is in overwritten/. Windows cannot flush names.
+func NewLocalDurable(root string) *Local { return &Local{root: root, durable: true} }
 
 func (l *Local) path(key string) (string, error) {
 	rel := filepath.FromSlash(key)

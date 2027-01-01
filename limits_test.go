@@ -366,6 +366,7 @@ func TestCompressedLocationLength(t *testing.T) {
 type swapStore struct {
 	*storage.Memory
 	plain, versioned []byte
+	beforeGetVersion func() // once
 	afterGetVersion  func()
 }
 
@@ -377,6 +378,10 @@ func (s *swapStore) Get(ctx context.Context, key string, opts *storage.GetOption
 }
 
 func (s *swapStore) GetVersion(ctx context.Context, key string) ([]byte, string, error) {
+	if before := s.beforeGetVersion; before != nil {
+		s.beforeGetVersion = nil
+		before()
+	}
 	data, version, err := s.Memory.GetVersion(ctx, key)
 	if key == repoInfoPath && s.versioned != nil {
 		data = s.versioned
@@ -459,10 +464,13 @@ func TestMaxMetadataSizeRepoInfo(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		if _, err := ahead.Commit(ctx, "ahead", nil); err != nil {
-			t.Fatal(err)
+		// The other commit lands while this one uploads. The file is large from
+		// when the update finds main moved: the rebase reads it next.
+		st.beforeGetVersion = func() {
+			if _, err := ahead.Commit(ctx, "ahead", nil); err != nil {
+				t.Error(err)
+			}
 		}
-		// Large from when the update finds main moved: the rebase reads it next.
 		st.afterGetVersion = func() { st.plain = large }
 		_, err := behind.Commit(ctx, "behind", &CommitOptions{Rebase: true})
 		tooLarge(t, "rebasing", err)

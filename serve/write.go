@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"iter"
 	"math"
 	"strconv"
 	"strings"
@@ -185,9 +186,9 @@ func (s *Service) write(ctx context.Context, r *Request) (*Response, error) {
 		message = "create array /" + strings.Trim(target, "/")
 	case r.Method == "PUT" && strings.HasPrefix(path, "/array/"):
 		var body struct {
-			Start []uint64 `json:"start"`
-			Shape []uint64 `json:"shape"`
-			Data  []any    `json:"data"`
+			Start []uint64        `json:"start"`
+			Shape []uint64        `json:"shape"`
+			Data  json.RawMessage `json:"data"` // see decodeValue
 		}
 		if err := decodeJSON(reqBody, &body); err != nil {
 			return nil, err
@@ -204,6 +205,7 @@ func (s *Service) write(ctx context.Context, r *Request) (*Response, error) {
 		if err != nil {
 			return nil, badRequest("%v", err)
 		}
+		body.Data = nil // the commit does not need it
 		if err := checkRegion(arr.Shape(), body.Start, body.Shape); err != nil {
 			return nil, badRequest("%v", err)
 		}
@@ -246,14 +248,7 @@ func checkRegion(array, start, count []uint64) error {
 }
 
 // ndFromJSON converts a flat JSON list into an NDArray of data type dt.
-func ndFromJSON(dt zarr.DataType, shape []uint64, data []any) (*zarr.NDArray, error) {
-	n := uint64(1)
-	for _, d := range shape {
-		n *= d
-	}
-	if uint64(len(data)) != n {
-		return nil, fmt.Errorf("%d values for shape %v", len(data), shape)
-	}
+func ndFromJSON(dt zarr.DataType, shape []uint64, data json.RawMessage) (*zarr.NDArray, error) {
 	num := func(v any) (json.Number, error) {
 		switch x := v.(type) {
 		case json.Number:
@@ -278,15 +273,20 @@ func ndFromJSON(dt zarr.DataType, shape []uint64, data []any) (*zarr.NDArray, er
 	case dt.Kind == zarr.KindComplex && (dt.Size == 8 || dt.Size == 16):
 		nd, err = fromEach(shape, dt, data, "[re, im]", func(v any) (complex128, bool) { c, ok := scalarFromJSON(v).(complex128); return c, ok })
 	case dt.Kind == zarr.KindInt, dt.Kind == zarr.KindDatetime, dt.Kind == zarr.KindTimedelta:
-		vals := make([]int64, len(data))
-		for i, v := range data {
+		var vals []int64
+		vals, err = valuesOf(shape, data, func(v any) (int64, error) {
 			x, err := num(v)
 			if err != nil {
-				return nil, err
+				return 0, err
 			}
-			if vals[i], err = x.Int64(); err != nil {
-				return nil, fmt.Errorf("invalid integer %v", v)
+			i, err := x.Int64()
+			if err != nil {
+				return 0, fmt.Errorf("invalid integer %v", v)
 			}
+			return i, nil
+		})
+		if err != nil {
+			return nil, err
 		}
 		if dt.Kind == zarr.KindInt {
 			nd, err = zarr.FromValues(shape, dt, vals) // checks the range
@@ -294,15 +294,20 @@ func ndFromJSON(dt zarr.DataType, shape []uint64, data []any) (*zarr.NDArray, er
 			nd, err = zarr.FromSlice(shape, vals)
 		}
 	case dt.Kind == zarr.KindUint:
-		vals := make([]uint64, len(data))
-		for i, v := range data {
+		var vals []uint64
+		vals, err = valuesOf(shape, data, func(v any) (uint64, error) {
 			x, err := num(v)
 			if err != nil {
-				return nil, err
+				return 0, err
 			}
-			if vals[i], err = strconv.ParseUint(x.String(), 10, 64); err != nil {
-				return nil, fmt.Errorf("invalid unsigned integer %v", v)
+			u, err := strconv.ParseUint(x.String(), 10, 64)
+			if err != nil {
+				return 0, fmt.Errorf("invalid unsigned integer %v", v)
 			}
+			return u, nil
+		})
+		if err != nil {
+			return nil, err
 		}
 		nd, err = zarr.FromValues(shape, dt, vals)
 	default:
@@ -329,16 +334,99 @@ func bytesFromJSON(v any) ([]byte, bool) {
 	return b, err == nil
 }
 
-// fromEach builds an NDArray of type dt from data, converting each value
-// with conv, which reports whether the value is what the type needs.
-func fromEach[T any](shape []uint64, dt zarr.DataType, data []any, what string, conv func(any) (T, bool)) (*zarr.NDArray, error) {
-	vals := make([]T, len(data))
-	for i, v := range data {
+// fromEach builds an NDArray of type dt from a flat JSON list, converting each
+// value with conv, which reports whether the value is what the type needs.
+func fromEach[T any](shape []uint64, dt zarr.DataType, data json.RawMessage, what string, conv func(any) (T, bool)) (*zarr.NDArray, error) {
+	vals, err := valuesOf(shape, data, func(v any) (T, error) {
 		x, ok := conv(v)
 		if !ok {
-			return nil, fmt.Errorf("expected %s, got %v", what, v)
+			return x, fmt.Errorf("expected %s, got %v", what, v)
 		}
-		vals[i] = x
+		return x, nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	return zarr.FromValues(shape, dt, vals)
+}
+
+// valuesOf converts the values of a flat JSON list, which has to have as many
+// as shape has elements. It decodes one after another.
+func valuesOf[T any](shape []uint64, data json.RawMessage, conv func(any) (T, error)) ([]T, error) {
+	want := uint64(1)
+	for _, d := range shape {
+		want *= d
+	}
+	if len(data) == 0 || data[0] == 'n' { // missing or null
+		data = json.RawMessage("[]")
+	}
+	if data[0] != '[' {
+		return nil, errors.New("data is not a list")
+	}
+	vals := make([]T, 0, min(want, uint64(len(data))/2)) // a value and its comma or bracket take two bytes or more
+	n := uint64(0)
+	var refused error
+	for text := range listValues(data) {
+		if n++; n > want || refused != nil {
+			continue // it only counts them
+		}
+		x, err := conv(decodeValue(text))
+		vals, refused = append(vals, x), err
+	}
+	if n != want {
+		return nil, fmt.Errorf("%d values for shape %v", n, shape)
+	}
+	return vals, refused
+}
+
+// listValues yields the text of each value of a valid JSON list.
+func listValues(list []byte) iter.Seq[[]byte] {
+	return func(yield func([]byte) bool) {
+		start, depth, quoted := 1, 0, false
+		for i := 1; i < len(list); i++ {
+			switch c := list[i]; {
+			case c == '\\': // only in a string
+				i++
+			case c == '"':
+				quoted = !quoted
+			case quoted:
+			case depth == 0 && (c == ',' || c == ']'):
+				if v := bytes.TrimSpace(list[start:i]); len(v) > 0 && !yield(v) {
+					return
+				}
+				start = i + 1
+			case c == '[' || c == '{':
+				depth++
+			case c == ']' || c == '}':
+				depth--
+			}
+		}
+	}
+}
+
+// decodeValue decodes a valid JSON value as decodeJSON does. A json.Decoder for
+// one value after another takes twice as long as for all at once, and all at
+// once take up to 35 times the memory of the text.
+func decodeValue(text []byte) any {
+	switch c := text[0]; {
+	case c == 'n':
+		return nil
+	case c == 't' || c == 'f':
+		return c == 't'
+	case c == '"':
+		var s string
+		json.Unmarshal(text, &s) // valid, so it cannot fail
+		return s
+	case c == '[' && !bytes.ContainsAny(text[1:], "[{"): // such as the parts of a complex number
+		list := []any{}
+		for part := range listValues(text) {
+			list = append(list, decodeValue(part))
+		}
+		return list
+	case c == '[' || c == '{':
+		var v any
+		decodeJSON(text, &v)
+		return v
+	}
+	return json.Number(text)
 }

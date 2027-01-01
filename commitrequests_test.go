@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -204,6 +203,14 @@ func TestCommitRequests(t *testing.T) {
 	}
 }
 
+// writesSnapshot reports whether request n does.
+func (s *distantStore) writesSnapshot(n int) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	r := s.log[n-1]
+	return r.method == "PUT" && strings.HasPrefix(r.key, "snapshots/")
+}
+
 // Whichever request of a commit fails, or is under way when the context ends,
 // the commit returns that error once all of its requests have ended. The branch
 // is where it was, a snapshot in the storage has its manifests and its
@@ -213,7 +220,11 @@ func TestCommitFailedRequests(t *testing.T) {
 	failure := errors.New("connection reset by peer")
 	rebase := &icechunk.CommitOptions{Rebase: true}
 	inBubble(t, func(t *testing.T) {
-		st, other := distantRepo(t, arrays, 1, nil)
+		st, _ := distantRepo(t, arrays, 1, nil)
+		other, err := icechunk.Open(t.Context(), st.Memory, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
 		first, err := other.LookupBranch(t.Context(), "main")
 		if err != nil {
 			t.Fatal(err)
@@ -221,7 +232,6 @@ func TestCommitFailedRequests(t *testing.T) {
 		st.delay = time.Millisecond
 		for _, want := range []error{failure, context.Canceled} {
 			for k := 1; ; k++ {
-				// The session has to rebase onto the commit of another one.
 				if err := other.ResetBranch(t.Context(), "main", first); err != nil {
 					t.Fatal(err)
 				}
@@ -236,16 +246,20 @@ func TestCommitFailedRequests(t *testing.T) {
 				if err := step(t.Context(), s, arrays, 1, 1); err != nil {
 					t.Fatal(err)
 				}
-				tip, err := other.Transaction(t.Context(), "main", "other", func(o *icechunk.Session) error {
-					return step(t.Context(), o, arrays, 1, 2)
-				}, nil)
-				if err != nil {
-					t.Fatal(err)
-				}
 
 				ctx, cancel := context.WithCancel(t.Context())
-				start := len(st.log)
+				start, tip := len(st.log), first
 				st.before = func(n int) error {
+					if tip == first && st.writesSnapshot(n) {
+						// Another commit lands that changes the first array, so
+						// that this one has to rebase.
+						var err error
+						if tip, err = other.Transaction(t.Context(), "main", "other", func(o *icechunk.Session) error {
+							return step(t.Context(), o, 1, 1, 2)
+						}, nil); err != nil {
+							t.Error(err)
+						}
+					}
 					if n != start+k {
 						return nil
 					}
@@ -258,8 +272,8 @@ func TestCommitFailedRequests(t *testing.T) {
 				cancel()
 				st.before = nil
 				if requests := len(st.log) - start; requests < k {
-					if err != nil || requests != 26 {
-						t.Errorf("no request failed: %v after %d requests, want 26", err, requests)
+					if err != nil || requests != 22 {
+						t.Errorf("no request failed: %v after %d requests, want 22", err, requests)
 					}
 					break
 				}
@@ -285,19 +299,190 @@ func TestCommitFailedRequests(t *testing.T) {
 				if _, err := s.Commit(t.Context(), "step", rebase); err != nil {
 					t.Fatalf("%s: committing again: %v", what, err)
 				}
-				read, err := other.ReadonlySession(t.Context(), icechunk.AtBranch("main"))
-				if err != nil {
-					t.Fatal(err)
-				}
+				chunks := map[string]icechunk.ChunkRef{}
 				for a := range arrays {
 					for i := range 3 {
-						data, _, err := read.GetChunk(t.Context(), fmt.Sprintf("/v%02d", a), []uint32{uint32(i)})
-						if err != nil || !slices.Equal(data, int32Bytes(int32(1000*a+i))) {
-							t.Errorf("%s: after committing again, chunk %d of /v%02d is %v, %v", what, i, a, data, err)
+						if i < 2 || a == 0 && tip != first {
+							chunks[fmt.Sprintf("/v%02d[%d]", a, i)] = icechunk.ChunkRef{Kind: icechunk.InlineChunk, Inline: int32Bytes(int32(1000*a + i))}
 						}
 					}
 				}
+				if got := chunkRefs(t, other, arrays); !reflect.DeepEqual(got, chunks) {
+					t.Errorf("%s: after committing again there are the chunks %v, want %v", what, got, chunks)
+				}
 			}
+		}
+	})
+}
+
+// A commit that has to rebase writes only those manifests again that the other
+// commit changes. It wrote all of them again in every attempt (#130).
+func TestRebaseUsesManifestsAgain(t *testing.T) {
+	const own = 50 // as many manifests has the commit
+	for _, c := range []struct {
+		name           string
+		arrays, splits int
+		array, chunk   int  // what each other commit changes
+		others         int  // how many land, each during another attempt
+		early          bool // whether they do before the commit begins
+		written, read  int
+	}{
+		{"nothing in between", own, 1, 0, 0, 0, false, own, own},
+		{"another array", own, 1, own, 2, 1, false, own, own},
+		{"another array each time", own, 1, own, 2, 5, false, own, own},
+		{"another split", 1, own, 0, 10*own + 2, 1, false, own, own},
+		{"another split each time", 1, own, 0, 10*own + 2, 5, false, own, own},
+		{"one of the arrays", own, 1, 7, 2, 1, false, own + 1, own + 1},
+		{"one of the splits", 1, own, 0, 10*7 + 2, 3, false, own + 3, own + 3},
+		{"before the commit begins", own, 1, 7, 2, 3, true, own, own},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			ctx := t.Context()
+			// One more array and one more split than the session changes.
+			st, repo := distantRepo(t, c.arrays+1, c.splits+1, nil)
+			s, err := repo.WritableSession(ctx, "main")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := step(ctx, s, c.arrays, c.splits, 1); err != nil {
+				t.Fatal(err)
+			}
+			other, err := icechunk.Open(ctx, st.Memory, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := chunkRefs(t, other, c.arrays+1)
+			for a := range c.arrays {
+				for sp := range c.splits {
+					want[fmt.Sprintf("/v%02d[%d]", a, 10*sp+1)] = icechunk.ChunkRef{Kind: icechunk.InlineChunk, Inline: int32Bytes(int32(1000*a + 10*sp + 1))}
+				}
+			}
+			landed := 0
+			land := func() {
+				_, err := other.Transaction(ctx, "main", "other", func(o *icechunk.Session) error {
+					return o.SetChunk(ctx, fmt.Sprintf("/v%02d", c.array), []uint32{uint32(c.chunk + landed)}, []byte{byte(landed)})
+				}, nil)
+				if err != nil {
+					t.Error(err)
+				}
+				want[fmt.Sprintf("/v%02d[%d]", c.array, c.chunk+landed)] = icechunk.ChunkRef{Kind: icechunk.InlineChunk, Inline: []byte{byte(landed)}}
+				landed++
+			}
+			for c.early && landed < c.others {
+				land()
+			}
+			st.log = nil
+			st.before = func(n int) error {
+				if landed < c.others && st.writesSnapshot(n) {
+					land()
+				}
+				return nil
+			}
+			id, err := s.Commit(ctx, "step", &icechunk.CommitOptions{Rebase: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			st.before = nil
+			written := map[string]int{}
+			for _, r := range st.log {
+				if r.method == "PUT" {
+					kind, _, _ := strings.Cut(r.key, "/")
+					written[kind]++
+				}
+			}
+			attempts := 1 + c.others
+			if c.early {
+				attempts = 1
+			}
+			if read := st.gets("manifests/"); written["manifests"] != c.written || read != c.read || written["snapshots"] != attempts {
+				t.Errorf("%d attempts write %d manifests and read %d; want %d, %d and %d", written["snapshots"], written["manifests"], read, attempts, c.written, c.read)
+			}
+			checkStored(t, c.name, st.Memory, "snapshots/"+id.String())
+			fresh, err := icechunk.Open(ctx, st.Memory, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for name, r := range map[string]*icechunk.Repository{"new": fresh, "committing": repo} {
+				if got := chunkRefs(t, r, c.arrays+1); !reflect.DeepEqual(got, want) {
+					t.Errorf("a %s repository has %d chunks, want %d, or some differ", name, len(got), len(want))
+				}
+			}
+		})
+	}
+}
+
+// A commit on a branch that has moved already is refused before it writes
+// anything, if it may not rebase.
+func TestCommitOnMovedBranch(t *testing.T) {
+	ctx := t.Context()
+	st, repo := distantRepo(t, 1, 1, nil)
+	s, err := repo.WritableSession(ctx, "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := step(ctx, s, 1, 1, 1); err != nil {
+		t.Fatal(err)
+	}
+	base := s.SnapshotID()
+	tip, err := repo.Transaction(ctx, "main", "other", func(o *icechunk.Session) error { return step(ctx, o, 1, 1, 2) }, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.log = nil
+	_, err = s.Commit(ctx, "step", nil)
+	if c, ok := errors.AsType[*icechunk.ConflictError](err); !ok || c.Branch != "main" || c.Expected != base || c.Actual != tip {
+		t.Errorf("the commit returns %v, want a conflict between %v and %v", err, base, tip)
+	}
+	if len(st.log) != 1 || st.log[0].method != "GET" {
+		t.Errorf("the commit makes the requests %+v", st.log)
+	}
+}
+
+// A large commit lands next to a writer that commits more often than the large
+// one takes, if the two change different arrays. It gave up after its last
+// rebase (#130).
+func TestCommitNextToFrequentWriter(t *testing.T) {
+	inBubble(t, func(t *testing.T) {
+		const arrays = 50
+		st, repo := distantRepo(t, arrays+1, 1, &icechunk.Options{Concurrency: 1})
+		s, err := repo.WritableSession(t.Context(), "main")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := step(t.Context(), s, arrays, 1, 1); err != nil {
+			t.Fatal(err)
+		}
+		other, err := icechunk.Open(t.Context(), st.Memory, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		done, writer := make(chan struct{}), sync.WaitGroup{}
+		commits := 0
+		writer.Go(func() {
+			for {
+				select {
+				case <-done:
+					return
+				case <-time.After(200 * time.Millisecond):
+				}
+				_, err := other.Transaction(t.Context(), "main", "other", func(o *icechunk.Session) error {
+					return o.SetChunk(t.Context(), fmt.Sprintf("/v%02d", arrays), []uint32{3}, []byte{byte(commits)})
+				}, nil)
+				if err != nil {
+					t.Error(err)
+				}
+				commits++
+			}
+		})
+		st.delay = 5 * time.Millisecond
+		start := time.Now()
+		_, err = s.Commit(t.Context(), "large", &icechunk.CommitOptions{Rebase: true, MaxRebases: 20})
+		took := time.Since(start)
+		close(done)
+		writer.Wait()
+		// The first attempt takes 107 requests, and each of the others 12.
+		if err != nil || took > time.Second {
+			t.Errorf("after %v and %d other commits: %v", took, commits, err)
 		}
 	})
 }
