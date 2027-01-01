@@ -38,6 +38,7 @@ func heapInUse() uint64 {
 
 // PUT /array keeps its values in the type of the array. As decoded JSON they took
 // 11 to 35 times the memory of the body, until the chunks were written (#179).
+// The chunks are not compressed, or the memory of an encoder would count.
 func TestPutMemory(t *testing.T) {
 	const n = 1 << 16
 	st := &heapStore{Memory: storage.NewMemory(nil)}
@@ -46,15 +47,15 @@ func TestPutMemory(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := &Service{Repo: repo, WriteToken: "secret"}
-	if r := do(t, s, "POST", "/arrays/a", "secret", fmt.Sprintf(`{"shape":[%d],"chunk_shape":[%d],"data_type":"uint8","fill_value":0}`, n, n)); r.Status != 201 {
+	if r := do(t, s, "POST", "/arrays/a", "secret", fmt.Sprintf(`{"shape":[%d],"chunk_shape":[%d],"data_type":"uint8","fill_value":0,"codecs":[{"name":"bytes"}]}`, n, n)); r.Status != 201 {
 		t.Fatalf("%s", r.Body)
 	}
-	if r := do(t, s, "PUT", "/array/a", "secret", `{"shape":[1],"data":[1]}`); r.Status != 201 { // makes the encoders
+	if r := do(t, s, "PUT", "/array/a", "secret", `{"shape":[1],"data":[1]}`); r.Status != 201 { // what a first write loads doesn't count
 		t.Fatalf("%s", r.Body)
 	}
 	body := fmt.Appendf(nil, `{"shape":[%d],"data":[7`, n)
 	for range n - 1 {
-		body = fmt.Appendf(body, ",%d", rand.IntN(10)) // or the chunk is so small that it is stored inline
+		body = fmt.Appendf(body, ",%d", rand.IntN(10))
 	}
 	body = append(body, "]}"...)
 	st.most = 0
