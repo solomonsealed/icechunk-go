@@ -444,6 +444,16 @@ func TestMaxMetadataSizeRepoInfo(t *testing.T) {
 		}
 	})
 
+	// The handle knows the file that it has written, and reads it as any other.
+	t.Run("own write", func(t *testing.T) {
+		r, _, _, c1 := open(t)
+		if err := r.CreateBranch(ctx, strings.Repeat("x", limit), c1); err != nil {
+			t.Fatal(err)
+		}
+		_, err := r.LookupBranch(ctx, "main")
+		tooLarge(t, "a lookup after writing a larger file", err)
+	})
+
 	t.Run("rebase", func(t *testing.T) {
 		r, st, large, _ := open(t)
 		behind := flagSession(t, r)

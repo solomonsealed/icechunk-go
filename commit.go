@@ -255,12 +255,13 @@ func (r *Repository) updateRepo(ctx context.Context, mutate func(doc *repoDoc, b
 				return ctx.Err()
 			}
 		}
-		raw, version, err := w.GetVersion(ctx, repoInfoPath)
+		raw, version, err := w.GetVersion(r.repoInfoReq(ctx), repoInfoPath)
 		if err != nil {
 			return fmt.Errorf("icechunk: reading repo info: %w", err)
 		}
 		doc, err := parseRepoDoc(raw, r.opts.MaxMetadataSize)
 		if err != nil {
+			r.repoInfoRead.Reset()
 			return err
 		}
 		if doc.status.availability != fbs.RepoAvailabilityOnline {
@@ -308,6 +309,9 @@ func (r *Repository) updateRepo(ctx context.Context, mutate func(doc *repoDoc, b
 			return fmt.Errorf("icechunk: writing repo info: %w", err)
 		}
 		if info, err := parseRepoInfo(enc, 0); err == nil {
+			if r.opts.MaxMetadataSize <= 0 {
+				info.file = enc // reading it has nothing more to check
+			}
 			r.keep(info, refreshes)
 		}
 		return nil
@@ -421,7 +425,7 @@ func (r *Repository) WritableSession(ctx context.Context, branch string) (*Sessi
 		return nil, err
 	}
 	r.Refresh() // always start from the latest tip
-	info, err := r.RepoInfo(ctx)
+	info, _, err := r.repoInfo(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -582,7 +586,7 @@ func (s *Session) commit(ctx context.Context, message string, opts *CommitOption
 			flags = slices.Insert(flags, 1, requiredFlag{featureRewriteManifests, "commit manifest rewrite"})
 		}
 		s.repo.Refresh()
-		info, err := s.repo.RepoInfo(ctx)
+		info, _, err := s.repo.repoInfo(ctx)
 		if err != nil {
 			return SnapshotID{}, err
 		}
@@ -1418,12 +1422,13 @@ func ancestors(path string) []string {
 // not touch what this session changed, using their transaction logs. As
 // upstream, it refuses to when the rebase feature flag is disabled.
 func (s *Session) checkRebase(ctx context.Context, base, tip SnapshotID) error {
-	raw, err := s.repo.storage.Get(s.repo.req(ctx), repoInfoPath, nil)
+	raw, err := s.repo.storage.Get(s.repo.repoInfoReq(ctx), repoInfoPath, nil)
 	if err != nil {
 		return err
 	}
 	doc, err := parseRepoDoc(raw, s.repo.opts.MaxMetadataSize)
 	if err != nil {
+		s.repo.repoInfoRead.Reset()
 		return err
 	}
 	if err := doc.featureFlags().require(requiredFlag{featureRebase, "rebase session"}); err != nil {

@@ -205,6 +205,34 @@ func TestConditionalWriteReadBack(t *testing.T) {
 	}
 }
 
+// A read with a storage.LastRead has Azure send the blob only if it has changed.
+func TestUnchangedBlobIsNotSent(t *testing.T) {
+	cfg, _ := emulator(t)
+	var answers []int
+	s := newStore(t, cfg, &azblob.ClientOptions{ClientOptions: azcore.ClientOptions{Transport: transportFunc(func(req *http.Request) (*http.Response, error) {
+		res, err := http.DefaultTransport.RoundTrip(req)
+		if err == nil {
+			answers = append(answers, res.StatusCode)
+		}
+		return res, err
+	})}})
+	ctx := storage.WithLastRead(t.Context(), &storage.LastRead{})
+	for _, content := range []string{"one", "two"} {
+		if _, err := s.Put(ctx, "repo", []byte(content), nil); err != nil {
+			t.Fatal(err)
+		}
+		answers = nil
+		for range 3 {
+			if data, err := s.Get(ctx, "repo", nil); err != nil || string(data) != content {
+				t.Errorf("Get = %q, %v, want %q", data, err, content)
+			}
+		}
+		if want := []int{200, 304, 304}; !slices.Equal(answers, want) {
+			t.Errorf("answers %d, want %d", answers, want)
+		}
+	}
+}
+
 func TestSAS(t *testing.T) {
 	cfg, c := emulator(t)
 	ctx := t.Context()

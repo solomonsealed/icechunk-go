@@ -1,6 +1,7 @@
 package icechunk
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -77,7 +78,9 @@ type Options struct {
 
 	// RepoInfoTTL is how long a fetched repo info file (branches, tags and
 	// the snapshot graph of spec v2 repos) is reused before refetching. Zero
-	// refetches on every ref lookup, which always observes the latest commits.
+	// asks for it on every ref lookup, which always observes the latest commits.
+	// Most stores send the file only if it has changed since the last time, and
+	// it is decoded again only then.
 	RepoInfoTTL time.Duration
 
 	// Concurrency bounds parallel chunk reads and writes per call of the
@@ -119,6 +122,8 @@ type Repository struct {
 	info      *RepoInfo // the newest file seen
 	infoAt    time.Time // when it was, zero to read the file again
 	refreshes uint64    // calls of Refresh
+
+	repoInfoRead storage.LastRead // so that stores need not send it again
 }
 
 // cacheKey names a snapshot, a manifest, the file of a manifest that was not
@@ -180,30 +185,48 @@ func (r *Repository) Storage() storage.Storage { return r.storage }
 // read-only.
 func (r *Repository) Options() Options { return r.opts }
 
+// repoInfoReq is req for reading the repo info file, which the store need not
+// send if it is as it was read last.
+func (r *Repository) repoInfoReq(ctx context.Context) context.Context {
+	return storage.WithLastRead(r.req(ctx), &r.repoInfoRead)
+}
+
 func (r *Repository) fetchRepoInfo(ctx context.Context) (*RepoInfo, error) {
-	raw, err := r.storage.Get(r.req(ctx), repoInfoPath, nil)
+	raw, err := r.storage.Get(r.repoInfoReq(ctx), repoInfoPath, nil)
 	if err != nil {
 		if isNotFound(err) {
 			return nil, ErrRepositoryNotFound
 		}
 		return nil, fmt.Errorf("icechunk: reading repo info: %w", err)
 	}
+	r.mu.Lock()
+	last := r.info
+	r.mu.Unlock()
+	if last != nil && last.file != nil && bytes.Equal(raw, last.file) {
+		return last, nil // decoded already
+	}
 	info, err := parseRepoInfo(raw, r.opts.MaxMetadataSize)
 	if err != nil {
+		r.repoInfoRead.Reset() // it may have been damaged on the way
 		return nil, fmt.Errorf("icechunk: parsing repo info: %w", err)
 	}
+	info.file = raw
 	return info, nil
 }
 
 // RepoInfo returns the decoded repo info file of a spec v2 repository,
-// refetching it when older than Options.RepoInfoTTL.
+// refetching it when older than Options.RepoInfoTTL. The caller may change what
+// it gets, but for the metadata of the snapshots (see SnapshotInfo.Metadata).
 func (r *Repository) RepoInfo(ctx context.Context) (*RepoInfo, error) {
 	info, _, err := r.repoInfo(ctx)
-	return info, err
+	if err != nil {
+		return nil, err
+	}
+	return info.clone(), nil
 }
 
-// repoInfo is RepoInfo, and reports whether info was kept from an earlier
-// request.
+// repoInfo is RepoInfo for lookups, which share info while the file stays the
+// same, and only read it. kept reports whether info is from an earlier request.
 func (r *Repository) repoInfo(ctx context.Context) (info *RepoInfo, kept bool, err error) {
 	if r.spec < 2 {
 		return nil, false, fmt.Errorf("icechunk: spec v%d repositories have no repo info file", r.spec)
@@ -252,11 +275,11 @@ func (r *Repository) Refresh() {
 // Config returns the stored repository configuration (spec v2 only), e.g.
 // inline chunk threshold, manifest splitting and virtual chunk containers.
 func (r *Repository) Config(ctx context.Context) (any, error) {
-	info, err := r.RepoInfo(ctx)
+	info, _, err := r.repoInfo(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return info.Config, nil
+	return cloneValue(info.Config), nil
 }
 
 // OpsLog yields the operations log of a spec v2 repository, newest first,
@@ -265,7 +288,7 @@ func (r *Repository) Config(ctx context.Context) (any, error) {
 // previous file, kept in overwritten/, for older ones.
 func (r *Repository) OpsLog(ctx context.Context) iter.Seq2[Update, error] {
 	return func(yield func(Update, error) bool) {
-		info, err := r.RepoInfo(ctx)
+		info, _, err := r.repoInfo(ctx)
 		seen := map[string]bool{}
 		file := "" // the older repo info file being read
 		for {
@@ -378,7 +401,7 @@ func (r *Repository) LookupBranch(ctx context.Context, name string) (SnapshotID,
 	if r.spec == 1 {
 		return r.readV1Ref(ctx, v1BranchKey(name), name)
 	}
-	info, err := r.RepoInfo(ctx)
+	info, _, err := r.repoInfo(ctx)
 	if err != nil {
 		return SnapshotID{}, err
 	}
@@ -404,7 +427,7 @@ func (r *Repository) LookupTag(ctx context.Context, name string) (SnapshotID, er
 		}
 		return r.readV1Ref(ctx, v1TagKey(name), name)
 	}
-	info, err := r.RepoInfo(ctx)
+	info, _, err := r.repoInfo(ctx)
 	if err != nil {
 		return SnapshotID{}, err
 	}
@@ -421,7 +444,7 @@ func (r *Repository) ListBranches(ctx context.Context) ([]string, error) {
 	if r.spec == 1 {
 		return r.listV1Refs(ctx, "branch.")
 	}
-	info, err := r.RepoInfo(ctx)
+	info, _, err := r.repoInfo(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -433,7 +456,7 @@ func (r *Repository) ListTags(ctx context.Context) ([]string, error) {
 	if r.spec == 1 {
 		return r.listV1Refs(ctx, "tag.")
 	}
-	info, err := r.RepoInfo(ctx)
+	info, _, err := r.repoInfo(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -482,10 +505,11 @@ const (
 	versionBranch versionKind = iota + 1
 	versionTag
 	versionSnapshot
+	versionRef
 )
 
-// Version selects a snapshot: a branch tip, a tag, or a snapshot id. The
-// zero Version selects nothing.
+// Version selects a snapshot: a branch tip, a tag, a snapshot id, or a name
+// that can be any of them. The zero Version selects nothing.
 type Version struct {
 	kind versionKind
 	name string
@@ -501,6 +525,14 @@ func AtTag(name string) Version { return Version{kind: versionTag, name: name} }
 // AtSnapshot selects a snapshot by id.
 func AtSnapshot(id SnapshotID) Version { return Version{kind: versionSnapshot, id: id} }
 
+// AtRef selects the branch called name, else the tag, else the snapshot with
+// that id, for names that can be any of them, such as those in a URL or on a
+// command line. In a spec v2 repository, one read of the repo info file answers
+// for all three. The error for a name that is none of them wraps
+// ErrSnapshotNotFound if it has the form of a snapshot id, and ErrRefNotFound
+// otherwise.
+func AtRef(name string) Version { return Version{kind: versionRef, name: name} }
+
 func (v Version) String() string {
 	switch v.kind {
 	case versionSnapshot:
@@ -509,48 +541,99 @@ func (v Version) String() string {
 		return fmt.Sprintf("tag %q", v.name)
 	case versionBranch:
 		return fmt.Sprintf("branch %q", v.name)
+	case versionRef:
+		return fmt.Sprintf("ref %q", v.name)
 	}
 	return "no version"
 }
+
+// resolve returns the snapshot that find gives for v. For AtRef it tries the
+// branch, the tag and the snapshot id of that name in turn.
+func (v Version) resolve(find func(Version) (SnapshotID, error)) (SnapshotID, error) {
+	if v.kind != versionRef {
+		return find(v)
+	}
+	id, err := find(AtBranch(v.name))
+	if errors.Is(err, ErrRefNotFound) {
+		id, err = find(AtTag(v.name))
+	}
+	if errors.Is(err, ErrRefNotFound) {
+		if sid, perr := ParseSnapshotID(v.name); perr == nil {
+			return find(AtSnapshot(sid))
+		}
+	}
+	return id, err
+}
+
+// resolveIn returns the snapshot of v in a repo info file that has these
+// branches and tags. listed reports whether it lists a snapshot.
+func (v Version) resolveIn(branches, tags map[string]SnapshotID, listed func(SnapshotID) bool) (SnapshotID, error) {
+	return v.resolve(func(v Version) (SnapshotID, error) {
+		switch v.kind {
+		case versionSnapshot:
+			if !listed(v.id) {
+				return SnapshotID{}, fmt.Errorf("%w: %s", ErrSnapshotNotFound, v.id)
+			}
+			return v.id, nil
+		case versionTag:
+			id, ok := tags[v.name]
+			if !ok {
+				return SnapshotID{}, fmt.Errorf("%w: tag %s", ErrRefNotFound, v.name)
+			}
+			return id, nil
+		case versionBranch:
+			id, ok := branches[v.name]
+			if !ok {
+				return SnapshotID{}, fmt.Errorf("%w: branch %s", ErrRefNotFound, v.name)
+			}
+			return id, nil
+		}
+		return SnapshotID{}, errEmptyVersion
+	})
+}
+
+var errEmptyVersion = errors.New("icechunk: empty version")
 
 // Resolve returns the snapshot id a Version refers to. In spec v2
 // repositories a snapshot id must be listed in the repo info, as upstream
 // requires: snapshots of expired history are not, nor those upstream writes
 // for forked sessions (since 2.3.0, unregistered until merged).
 func (r *Repository) Resolve(ctx context.Context, v Version) (SnapshotID, error) {
-	switch v.kind {
-	case versionSnapshot:
-		if r.spec >= 2 {
-			if err := r.checkListed(ctx, v.id); err != nil {
-				return SnapshotID{}, err
-			}
-		}
-		return v.id, nil
-	case versionTag:
-		return r.LookupTag(ctx, v.name)
-	case versionBranch:
-		return r.LookupBranch(ctx, v.name)
-	}
-	return SnapshotID{}, fmt.Errorf("icechunk: empty version")
+	id, _, err := r.resolve(ctx, v)
+	return id, err
 }
 
-// checkListed reports ErrSnapshotNotFound for a snapshot the repo info does
-// not list, refetching a cached repo info that may predate it.
-func (r *Repository) checkListed(ctx context.Context, id SnapshotID) error {
-	for attempt := 0; attempt < 2; attempt++ {
-		info, kept, err := r.repoInfo(ctx)
-		if err != nil {
-			return err
-		}
-		if _, ok := info.snapshot(id); ok {
-			return nil
-		}
-		if !kept {
-			break
-		}
-		r.Refresh()
+// resolve is Resolve, and also returns the repo info file that the snapshot was
+// found in (nil for spec v1), for callers that need more of it: another read
+// takes as long, and can give another file.
+func (r *Repository) resolve(ctx context.Context, v Version) (SnapshotID, *RepoInfo, error) {
+	if r.spec < 2 {
+		id, err := v.resolve(func(v Version) (SnapshotID, error) {
+			switch v.kind {
+			case versionSnapshot:
+				return v.id, nil
+			case versionTag:
+				return r.LookupTag(ctx, v.name)
+			case versionBranch:
+				return r.LookupBranch(ctx, v.name)
+			}
+			return SnapshotID{}, errEmptyVersion
+		})
+		return id, nil, err
 	}
-	return fmt.Errorf("%w: %s", ErrSnapshotNotFound, id)
+	info, kept, err := r.repoInfo(ctx)
+	if err != nil {
+		return SnapshotID{}, nil, err
+	}
+	id, err := info.resolve(v)
+	if kept && errors.Is(err, ErrSnapshotNotFound) {
+		r.Refresh() // the snapshot may be newer than the file
+		if info, _, err = r.repoInfo(ctx); err != nil {
+			return SnapshotID{}, nil, err
+		}
+		id, err = info.resolve(v)
+	}
+	return id, info, err
 }
 
 // ---------------------------------------------------------------------------
@@ -630,20 +713,17 @@ func (r *Repository) manifestFile(ctx context.Context, id ManifestID) ([]byte, e
 }
 
 // Ancestry yields the snapshot selected by v and then each of its ancestors,
-// newest first, ending with the repository's initial snapshot.
+// newest first, ending with the repository's initial snapshot. In a spec v2
+// repository all of it comes from the read of the repo info file that finds v,
+// so that what others change meanwhile does not show.
 func (r *Repository) Ancestry(ctx context.Context, v Version) iter.Seq2[SnapshotInfo, error] {
 	return func(yield func(SnapshotInfo, error) bool) {
-		id, err := r.Resolve(ctx, v)
+		id, info, err := r.resolve(ctx, v)
 		if err != nil {
 			yield(SnapshotInfo{}, err)
 			return
 		}
-		if r.spec >= 2 {
-			info, err := r.RepoInfo(ctx)
-			if err != nil {
-				yield(SnapshotInfo{}, err)
-				return
-			}
+		if info != nil {
 			// As upstream (since 2.4.0): an ancestry visits each snapshot at
 			// most once, so more steps than snapshots means the parents of a
 			// malformed repo info file form a cycle.

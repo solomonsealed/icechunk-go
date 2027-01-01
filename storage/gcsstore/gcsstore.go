@@ -16,7 +16,10 @@
 package gcsstore
 
 import (
+	"bytes"
 	"context"
+	"crypto/fips140"
+	"crypto/md5"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -27,6 +30,7 @@ import (
 	"time"
 
 	gcs "cloud.google.com/go/storage"
+	"github.com/googleapis/gax-go/v2/callctx"
 	"github.com/solomonsealed/icechunk-go/storage"
 	"golang.org/x/oauth2"
 	"google.golang.org/api/googleapi"
@@ -154,6 +158,8 @@ func mapErr(err error) error {
 		return fmt.Errorf("%w: gcsstore: %w", storage.ErrNotFound, err)
 	case errors.As(err, &e) && e.Code == http.StatusPreconditionFailed:
 		return fmt.Errorf("%w: gcsstore: %w", storage.ErrPreconditionFailed, err)
+	case errors.As(err, &e) && e.Code == http.StatusNotModified:
+		return fmt.Errorf("%w: gcsstore: %w", storage.ErrNotModified, err)
 	case throttled(err):
 		return fmt.Errorf("gcsstore: %w (%w)", err, storage.ErrThrottled)
 	}
@@ -180,8 +186,19 @@ func preconditionFailed(key string) error {
 // read. IfUnmodifiedSince is checked against the object's update time, to
 // the second, as an HTTP date.
 func (s *Store) Get(ctx context.Context, key string, opts *storage.GetOptions) ([]byte, error) {
+	obj, err := storage.ReadIfChanged(ctx, s, key, opts, s.get)
+	return obj.Data, err
+}
+
+func (s *Store) get(ctx context.Context, key string, opts *storage.GetOptions, last storage.Object) (storage.Object, error) {
 	if opts == nil {
 		opts = &storage.GetOptions{}
+	}
+	if last.Version != "" && !fips140.Enforced() { // or MD5 would panic
+		// The SDK reads through the XML API unless its client is told not to,
+		// and has no condition for that on the generation. The ETag there is
+		// the MD5 of the content, unless the object is composite.
+		ctx = callctx.SetHeaders(ctx, "If-None-Match", fmt.Sprintf(`"%x"`, md5.Sum(last.Data)))
 	}
 	obj := s.object(key)
 	var g int64 // the generation to read, if any
@@ -191,10 +208,10 @@ func (s *Store) Get(ctx context.Context, key string, opts *storage.GetOptions) (
 		if !ok {
 			attrs, err := do(ctx, obj.Attrs)
 			if err != nil {
-				return nil, err
+				return storage.Object{}, err
 			}
 			if !etagMatches(opts.IfMatch, attrs) {
-				return nil, preconditionFailed(key)
+				return storage.Object{}, preconditionFailed(key)
 			}
 			g = attrs.Generation
 		}
@@ -204,21 +221,33 @@ func (s *Store) Get(ctx context.Context, key string, opts *storage.GetOptions) (
 	if r := opts.Range; r != nil {
 		offset, length = r.Offset, r.Length
 	}
-	return do(ctx, func(ctx context.Context) ([]byte, error) {
+	return do(ctx, func(ctx context.Context) (storage.Object, error) {
 		r, err := obj.NewRangeReader(ctx, offset, length)
 		if err != nil {
-			return nil, err
+			return storage.Object{}, err
 		}
 		defer r.Close()
 		// Checked here too, for emulators that ignore the precondition.
 		if g != 0 && r.Attrs.Generation != g {
-			return nil, preconditionFailed(key)
+			return storage.Object{}, preconditionFailed(key)
 		}
 		if t := opts.IfUnmodifiedSince; !t.IsZero() && r.Attrs.LastModified.Truncate(time.Second).After(t) {
-			return nil, preconditionFailed(key)
+			return storage.Object{}, preconditionFailed(key)
 		}
-		return io.ReadAll(r)
+		data, err := readAll(r)
+		return storage.Object{Data: data, Version: version(r.Attrs.Generation)}, err
 	})
+}
+
+// readAll reads r to its end, into memory of the size that GCS states.
+func readAll(r *gcs.Reader) ([]byte, error) {
+	size := r.Remain()
+	if size < 0 || size > 64<<20 {
+		return io.ReadAll(r)
+	}
+	buf := bytes.NewBuffer(make([]byte, 0, size+bytes.MinRead)) // with room to find the end
+	_, err := buf.ReadFrom(r)
+	return buf.Bytes(), err
 }
 
 func etagMatches(want string, attrs *gcs.ObjectAttrs) bool {
@@ -226,25 +255,12 @@ func etagMatches(want string, attrs *gcs.ObjectAttrs) bool {
 	return want == strings.Trim(attrs.Etag, `"`) || len(attrs.MD5) > 0 && strings.EqualFold(want, hex.EncodeToString(attrs.MD5))
 }
 
-// GetVersion implements storage.Writer: the version is the generation.
+// GetVersion implements storage.Writer: the version is the generation. It
+// always reads the object, because one that is written again as it was has
+// another generation and the same MD5 (see get).
 func (s *Store) GetVersion(ctx context.Context, key string) ([]byte, string, error) {
-	type read struct {
-		data []byte
-		gen  int64
-	}
-	v, err := do(ctx, func(ctx context.Context) (read, error) {
-		r, err := s.object(key).NewReader(ctx)
-		if err != nil {
-			return read{}, err
-		}
-		defer r.Close()
-		data, err := io.ReadAll(r)
-		return read{data, r.Attrs.Generation}, err
-	})
-	if err != nil {
-		return nil, "", err
-	}
-	return v.data, version(v.gen), nil
+	obj, err := s.get(ctx, key, nil, storage.Object{})
+	return obj.Data, obj.Version, err
 }
 
 // Put implements storage.Writer, in one upload. IfMatch is a generation
