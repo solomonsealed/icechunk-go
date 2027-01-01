@@ -98,3 +98,43 @@ func TestLocalListSkipsOtherDirectories(t *testing.T) {
 		t.Errorf("listing refs/branch. takes %.0f allocations beside one chunk and %.0f beside 500", few, many)
 	}
 }
+
+// The root of local storage may be a link to a directory, or "" for the current
+// one. Listing found nothing then, while reading by key worked (#177).
+func TestLocalListFollowsRoot(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	for _, d := range []string{"repo/refs", "other"} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, f := range []string{"repo/refs/a", "repo/b"} {
+		if err := os.WriteFile(f, []byte(f), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for link, to := range map[string]string{"relative": "repo", "other/up": "../repo", "absolute": filepath.Join(dir, "repo"), "twice": "other/up", "dangling": "nothing", "repo/refs/link": "../../other"} {
+		if err := os.Symlink(to, link); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := []string{"b", "refs/a", "refs/link"} // a link below the root is a key
+	for _, root := range []string{"repo", "relative", "./relative", "relative/", "other/up", "absolute", "twice", filepath.Join(dir, "twice")} {
+		if got, err := storage.NewLocal(root).List(t.Context(), ""); err != nil || !slices.Equal(got, want) {
+			t.Errorf("below %s: %q, %v, want %q", root, got, err, want)
+		}
+		if got, err := storage.NewLocal(root).List(t.Context(), "refs/a"); err != nil || !slices.Equal(got, want[1:2]) {
+			t.Errorf("below %s: List(refs/a) = %q, %v", root, got, err)
+		}
+	}
+	for _, root := range []string{"missing", "dangling"} {
+		if got, err := storage.NewLocal(root).List(t.Context(), ""); err != nil || len(got) != 0 {
+			t.Errorf("below %s: %q, %v, want nothing", root, got, err)
+		}
+	}
+	t.Chdir("relative")
+	if got, err := storage.NewLocal("").List(t.Context(), ""); err != nil || !slices.Equal(got, want) {
+		t.Errorf("in the current directory: %q, %v, want %q", got, err, want)
+	}
+}
