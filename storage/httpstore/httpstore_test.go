@@ -629,11 +629,10 @@ func TestAttributionUserAgents(t *testing.T) {
 // answers the next HEAD with 500.
 type faultyS3 struct {
 	*fakeS3
-	mu            sync.Mutex
-	fault         string
-	failHead      bool
-	heads         int
-	headsAfterPut int
+	mu       sync.Mutex
+	fault    string
+	failHead bool
+	heads    int
 }
 
 func (f *faultyS3) ServeHTTP(w http.ResponseWriter, r *http.Request) {
