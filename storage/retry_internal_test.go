@@ -42,30 +42,29 @@ func TestRetry(t *testing.T) {
 	throttle := errors.New("429")
 	throttled := func(_ int, err error) bool { return err == throttle }
 	// op fails with errs in turn, then succeeds, counting its calls.
-	run := func(ctx context.Context, errs ...error) (int, error, int) {
-		calls := 0
-		v, err := Retry(ctx, func() (int, error) {
+	run := func(ctx context.Context, errs ...error) (v, calls int, err error) {
+		v, err = Retry(ctx, func() (int, error) {
 			calls++
 			if calls <= len(errs) {
 				return calls, errs[calls-1]
 			}
 			return calls, nil
 		}, throttled)
-		return v, err, calls
+		return v, calls, err
 	}
 
-	if v, err, calls := run(ctx, throttle, throttle); err != nil || calls != 3 || v != 3 {
+	if v, calls, err := run(ctx, throttle, throttle); err != nil || calls != 3 || v != 3 {
 		t.Errorf("throttled twice: %d, %v after %d calls", v, err, calls)
 	}
 	other := errors.New("403")
-	if _, err, calls := run(ctx, other); err != other || calls != 1 {
+	if _, calls, err := run(ctx, other); err != other || calls != 1 {
 		t.Errorf("another error: %v after %d calls, want it at once", err, calls)
 	}
 	// Out of tries, the last result is returned as it is.
-	if v, err, calls := run(ctx, throttle, throttle, throttle, throttle, throttle); err != throttle || calls != 4 || v != 4 {
+	if v, calls, err := run(ctx, throttle, throttle, throttle, throttle, throttle); err != throttle || calls != 4 || v != 4 {
 		t.Errorf("throttled throughout: %d, %v after %d calls, want 4", v, err, calls)
 	}
-	if _, err, calls := run(WithRetries(ctx, Retries{MaxTries: 1}), throttle); err != throttle || calls != 1 {
+	if _, calls, err := run(WithRetries(ctx, Retries{MaxTries: 1}), throttle); err != throttle || calls != 1 {
 		t.Errorf("one try: %v after %d calls", err, calls)
 	}
 
@@ -74,7 +73,7 @@ func TestRetry(t *testing.T) {
 	time.AfterFunc(20*time.Millisecond, cancel)
 	start := time.Now()
 	// A wait drawn as nearly 0 would not block: retry until one blocks.
-	_, err, _ := run(long, throttle, throttle, throttle, throttle, throttle, throttle, throttle, throttle, throttle, throttle)
+	_, _, err := run(long, throttle, throttle, throttle, throttle, throttle, throttle, throttle, throttle, throttle, throttle)
 	if !errors.Is(err, context.Canceled) || time.Since(start) > 10*time.Second {
 		t.Errorf("cancelled while waiting: %v after %v", err, time.Since(start))
 	}
